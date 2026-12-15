@@ -2,7 +2,7 @@
 
 [简体中文](README_zh.md)
 
-Extract into an empty writable folder and run `Aka.exe`. With WebView2 Runtime installed, the snow fox, dragging and settings work without an API. Chat and autonomous reflection require a model.
+Extract into an empty writable folder and run `Aka.exe`. With WebView2 Runtime installed, the crimson fox Aka, dragging and settings work without an API. Chat and autonomous reflection require a model.
 
 ## Architecture
 

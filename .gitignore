@@ -23,9 +23,10 @@ PARTNER.md
 *.exp3.json
 *.rig.*
 *.png
+!aka-pet/web/stickers/qq-style/*.png
 *.jpg
 *.jpeg
 *.webp
 *.gif
-ayaka-pet/web/original/
-ayaka-pet/web/live2d/
+aka-pet/web/original/
+aka-pet/web/live2d/
