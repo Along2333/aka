@@ -1,0 +1,174 @@
+//! Per-profile background policy. Budget is charged before dispatch, including interrupted calls.
+use crate::{
+    dialogue::{check_session, Dialogues},
+    notes::LocalTime,
+    Reply,
+};
+use chrono::NaiveTime;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Settings {
+    pub session: String,
+    pub seconds: Option<u64>,
+    sleeping: Option<bool>,
+    quiet: Option<bool>,
+    quiet_from: Option<String>,
+    quiet_until: Option<String>,
+    daily_budget: Option<u32>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Policy {
+    pub session: String,
+    pub seconds: u64,
+    sleeping: bool,
+    quiet: bool,
+    quiet_from: String,
+    quiet_until: String,
+    daily_budget: u32,
+    day: String,
+    used: u32,
+    last_attempt: Option<i64>,
+    ack: Option<String>,
+}
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            session: "desktop".into(),
+            seconds: 0,
+            sleeping: false,
+            quiet: false,
+            quiet_from: "22:00".into(),
+            quiet_until: "08:00".into(),
+            daily_budget: 3,
+            day: String::new(),
+            used: 0,
+            last_attempt: None,
+            ack: None,
+        }
+    }
+}
+
+impl Policy {
+    pub fn configure(&mut self, s: Settings) -> Result<(), &'static str> {
+        check_session(&s.session)?;
+        if let Some(seconds) = s.seconds {
+            if seconds != 0 && !(60..=86400).contains(&seconds) {
+                return Err("invalid_interval");
+            }
+            self.seconds = seconds;
+            self.session = s.session;
+        } else if s.session != self.session {
+            return Err("wrong_session");
+        }
+        if let Some(n) = s.daily_budget {
+            if n > 100 {
+                return Err("invalid_budget");
+            }
+            self.daily_budget = n;
+        }
+        if let Some(b) = s.sleeping {
+            self.sleeping = b;
+        }
+        if let Some(b) = s.quiet {
+            self.quiet = b;
+        }
+        for (target, value) in [
+            (&mut self.quiet_from, s.quiet_from),
+            (&mut self.quiet_until, s.quiet_until),
+        ] {
+            if let Some(t) = value {
+                let parsed =
+                    NaiveTime::parse_from_str(&t, "%H:%M").map_err(|_| "invalid_quiet_hours")?;
+                *target = parsed.format("%H:%M").to_string();
+            }
+        }
+        Ok(())
+    }
+    pub fn blocked(&self, now: LocalTime) -> bool {
+        let time = now.format("%H:%M").to_string();
+        self.seconds == 0
+            || self.quiet
+            || self.sleeping
+            || if self.quiet_from <= self.quiet_until {
+                time >= self.quiet_from && time < self.quiet_until
+            } else {
+                time >= self.quiet_from || time < self.quiet_until
+            }
+    }
+    pub fn charge(&mut self, now: LocalTime) -> bool {
+        if self.blocked(now) {
+            return false;
+        }
+        let day = now.date_naive().to_string();
+        if self.day != day {
+            self.day = day;
+            self.used = 0;
+        }
+        if self.used >= self.daily_budget
+            || self
+                .last_attempt
+                .is_some_and(|t| now.timestamp() - t < self.seconds as i64)
+        {
+            return false;
+        }
+        self.last_attempt = Some(now.timestamp());
+        self.used += 1;
+        true
+    }
+    pub fn pending(&self, db: &Dialogues) -> Reply {
+        let h = db.load(&self.session)?;
+        if let Some(turn) = h.turns.last() {
+            if turn.delivery_id.is_some() && turn.delivery_id != self.ack {
+                return Ok(
+                    json!({"id":turn.delivery_id,"reply":turn.reply,"session":self.session,"references":turn.references}),
+                );
+            }
+        }
+        Ok(json!(null))
+    }
+    pub fn acknowledge(
+        &mut self,
+        id: &str,
+        pending: &serde_json::Value,
+    ) -> Result<(), &'static str> {
+        if self.ack.as_deref() == Some(id) {
+            return Ok(());
+        }
+        if pending["id"] != id {
+            return Err("unknown_delivery");
+        }
+        self.ack = Some(id.to_owned());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quiet_sleep_and_daily_charges_use_local_midnight() {
+        let time = |s| chrono::DateTime::parse_from_rfc3339(s).unwrap();
+        let mut p = Policy {
+            seconds: 60,
+            daily_budget: 1,
+            ..Default::default()
+        };
+        let day = time("2025-01-01T12:00:00+08:00");
+        assert!(!p.charge(time("2025-01-01T07:59:00+08:00")));
+        p.sleeping = true;
+        assert!(!p.charge(day));
+        p.sleeping = false;
+        p.quiet = true;
+        assert!(!p.charge(day));
+        p.quiet = false;
+        assert!(p.charge(day));
+        assert!(!p.charge(time("2025-01-01T20:30:00+08:00")));
+        assert!(p.charge(time("2025-01-02T08:00:00+08:00")));
+        assert!(p.blocked(time("2025-01-02T22:00:00+08:00")));
+    }
+}

@@ -1,0 +1,14 @@
+{
+  "productName": "Aka",
+  "version": "0.1.0",
+  "identifier": "local.aka.shell",
+  "build": { "frontendDist": "web" },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": true,
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; object-src 'none'; form-action 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}

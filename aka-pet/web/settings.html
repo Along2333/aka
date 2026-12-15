@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aka 配置面板</title>
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<section class="settings-window" aria-label="Aka 配置面板">
+  <aside class="sidebar" aria-label="配置分页">
+    <div class="sidebar-brand" data-drag>
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor">
+          <path d="M10 1.5Q11 9 18.5 10Q11 11 10 18.5Q9 11 1.5 10Q9 9 10 1.5Z"/>
+        </svg>
+      </span>
+      <span>Aka</span>
+    </div>
+    <nav class="sidebar-nav">
+      <button class="sidebar-item" type="button" data-pane="chat">
+        <svg viewBox="0 0 24 24"><path d="M5 18l-1 3 3.5-1.2A9 9 0 1 0 5 18Z"/></svg>
+        <span>对话</span>
+      </button>
+      <button class="sidebar-item" type="button" data-pane="pet" aria-current="page">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M5 20c1-4 4-6 7-6s6 2 7 6"/></svg>
+        <span>桌宠与外观</span>
+      </button>
+      <button class="sidebar-item" type="button" data-pane="actions">
+        <svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.4L20 10.5l-4.5 3.7L17 20l-5-3.1L7 20l1.5-5.8L4 10.5l5.8-2.1Z"/></svg>
+        <span>动作与表情</span>
+      </button>
+      <button class="sidebar-item" type="button" data-pane="model">
+        <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 16 0"/><path d="M7.5 12a4.5 4.5 0 0 1 9 0"/><circle cx="12" cy="15" r="1.5" fill="currentColor"/></svg>
+        <span>模型与连接</span>
+      </button>
+      <button class="sidebar-item" type="button" data-pane="memory">
+        <svg viewBox="0 0 24 24"><path d="M5 5.5A2.5 2.5 0 0 1 7.5 3H19v18H7.5A2.5 2.5 0 0 1 5 18.5Z"/><path d="M5 17.5A2.5 2.5 0 0 1 7.5 15H19"/></svg>
+        <span>记忆库</span>
+      </button>
+      <button class="sidebar-item" type="button" data-pane="plans">
+        <svg viewBox="0 0 24 24"><path d="M9 11l3 3 7-7"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>
+        <span>打算与自主</span>
+      </button>
+      <button class="sidebar-item" type="button" data-pane="tools">
+        <svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-5.3 5.3a1.8 1.8 0 0 0 2.6 2.6l5.3-5.3a4 4 0 0 0 5.4-5.4l-2.1 2.1-2.6-2.6Z"/></svg>
+        <span>工具库</span>
+      </button>
+      <button class="sidebar-item" type="button" data-pane="data">
+        <svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>
+        <span>人格与数据</span>
+      </button>
+    </nav>
+    <div class="sidebar-spacer" data-drag></div>
+  </aside>
+
+  <div class="pane-shell">
+    <header class="pane-toolbar" data-drag>
+      <h1 class="pane-title" id="paneTitle">桌宠与外观</h1>
+      <button class="win-close" id="closeWinBtn" type="button" aria-label="关闭配置面板" title="关闭（不会退出桌宠）">
+        <svg width="14" height="14" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round">
+          <path d="M6 6l12 12M18 6L6 18"/>
+        </svg>
+      </button>
+    </header>
+
+    <div class="pane-scroll">
+      <!-- 0. 对话与历史 -->
+      <div class="pane pane--chat" id="pane-chat" hidden>
+        <div class="offline-banner" id="chatOffline" hidden>
+          当前处于离线模式。请先在「模型与连接」中连接服务，即可查看历史对话并直接与桌宠聊天。
+        </div>
+        <div class="chat-shell" id="chatShell">
+          <div class="chat-log" id="chatLog" role="log" aria-live="polite"></div>
+          <div class="chat-compose-wrap">
+            <div class="chat-sticker-tray" id="chatStickerTray" hidden role="listbox" aria-label="选择表情">
+              <div class="chat-sticker-grid" id="chatStickerGrid"></div>
+            </div>
+            <form class="chat-compose" id="chatForm">
+              <button class="chat-sticker-btn" id="chatStickerBtn" type="button" aria-label="插入表情" title="插入表情">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="9"/>
+                  <path d="M8.5 14.5c.9 1.3 2.1 2 3.5 2s2.6-.7 3.5-2"/>
+                  <circle cx="9.2" cy="10" r="1" fill="currentColor" stroke="none"/>
+                  <circle cx="14.8" cy="10" r="1" fill="currentColor" stroke="none"/>
+                </svg>
+              </button>
+              <textarea class="text-field text-field--grow chat-textarea" id="chatInput" rows="1" autocomplete="off" placeholder="和桌宠聊天，或输入 /act 招手、/remember …"></textarea>
+              <button class="btn btn--prominent" id="chatSendBtn" type="submit">发送</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <!-- 1. 桌宠与外观 -->
+      <div class="pane" id="pane-pet">
+        <p class="section-label">状态控制</p>
+        <div class="group">
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">休息模式</div>
+              <div class="row-sub">让桌宠进入睡眠姿态，轻触角色可随时唤醒</div>
+            </div>
+            <button class="switch" id="sleepSwitch" type="button" role="switch" aria-checked="false" aria-label="切换休息模式"></button>
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">自主走动频率</div>
+              <div class="row-sub">控制桌宠在任务栏上自动漫步的频率</div>
+            </div>
+            <div class="segmented" role="group" aria-label="自主走动频率">
+              <button type="button" data-roam-mode="off" aria-pressed="false">关闭</button>
+              <button type="button" data-roam-mode="calm" aria-pressed="true">偶尔走动</button>
+              <button type="button" data-roam-mode="free" aria-pressed="false">自由走动</button>
+            </div>
+          </div>
+        </div>
+
+        <p class="section-label">角色形象</p>
+        <div class="group">
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">内置形象</div>
+              <div class="row-sub">切换形象后立即生效</div>
+            </div>
+            <div class="segmented" role="group" aria-label="切换角色形象">
+              <button type="button" data-figure-mode="fox" aria-pressed="true">赤狐 Aka</button>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">导入外部形象</div>
+              <div class="row-sub" id="importFigureStatus">支持导入透明 PNG / WebP / GIF 图片，或打包好的 Live2D 模型文件夹</div>
+            </div>
+            <div class="row-actions">
+              <button class="btn btn--tinted" id="importImageBtn" type="button">导入图片</button>
+              <button class="btn btn--secondary" id="importLive2dBtn" type="button">导入 Live2D</button>
+              <input id="importImageInput" type="file" accept=".png,.webp,.gif,.jpg,.jpeg,image/png,image/webp,image/gif,image/jpeg" hidden>
+              <input id="importLive2dInput" type="file" webkitdirectory multiple hidden>
+            </div>
+          </div>
+        </div>
+        <div class="group" id="customFiguresGroup" hidden></div>
+
+        <p class="section-label">悬浮按键（Hover Dock）</p>
+        <div class="group">
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">显示时机</div>
+              <div class="row-sub">左右环绕在桌宠两侧的「对话」与「配置」按键</div>
+            </div>
+            <div class="segmented" role="group" aria-label="悬浮按键显示时机">
+              <button type="button" data-dock-mode="hover" aria-pressed="true">悬停浮现</button>
+              <button type="button" data-dock-mode="always" aria-pressed="false">始终显示</button>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-main"><div class="row-title">移出后淡出延迟</div></div>
+            <select class="select-field" id="fadeDelaySelect" aria-label="移出后淡出延迟">
+              <option value="500">0.5 秒</option>
+              <option value="1000" selected>1.0 秒</option>
+              <option value="2000">2.0 秒</option>
+            </select>
+          </div>
+        </div>
+
+        <p class="section-label">窗口与尺寸</p>
+        <div class="group">
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">角色缩放</div>
+              <div class="row-sub">支持 40% – 150% 自由缩放</div>
+            </div>
+            <div class="slider-wrap">
+              <input type="range" id="scaleSlider" min="40" max="150" step="5" value="100" aria-label="角色缩放比例">
+              <span class="slider-val" id="scaleValue">100%</span>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">面板不透明度</div>
+              <div class="row-sub">实时预览并调整最舒适的玻璃通透感（60% – 100%）</div>
+            </div>
+            <div class="slider-wrap">
+              <input type="range" id="opacitySlider" min="60" max="100" step="1" value="86" aria-label="面板不透明度">
+              <span class="slider-val" id="opacityValue">86%</span>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-main"><div class="row-title">窗口总在最前</div></div>
+            <button class="switch" id="topSwitch" type="button" role="switch" aria-checked="true" aria-label="窗口总在最前"></button>
+          </div>
+          <div class="row">
+            <div class="row-main"><div class="row-title">启动时恢复上次位置</div></div>
+            <button class="switch" id="posSwitch" type="button" role="switch" aria-checked="true" aria-label="启动时恢复上次位置"></button>
+          </div>
+        </div>
+
+        <div class="group">
+          <button class="btn btn--row-action" id="quitPetBtn" type="button">退出桌宠</button>
+        </div>
+      </div>
+
+      <!-- 2. 动作与表情（完整 77 项） -->
+      <div class="pane" id="pane-actions" hidden>
+        <div class="search-row">
+          <input class="search-input" id="actionSearch" type="search" placeholder="搜索 77 种动作或表情（如：品茶、摇扇、wink、dance）…">
+        </div>
+        <div id="actionsContainer"></div>
+      </div>
+
+      <!-- 3. 模型与连接 -->
+      <div class="pane" id="pane-model" hidden>
+        <p class="section-label">当前状态</p>
+        <div class="group">
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">模型连接</div>
+              <div class="row-sub">使用 desktop 会话，仅支持 HTTPS 或本机回环 HTTP</div>
+            </div>
+            <span class="status-pill is-offline" id="connStatus">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span id="connStatusText">离线模式</span>
+            </span>
+          </div>
+        </div>
+
+        <p class="section-label">服务配置</p>
+        <div class="group">
+          <div class="row">
+            <div class="row-main">
+              <label class="row-title" for="profileInput">资料身份（Profile）</label>
+              <div class="row-sub">与模型地址分开保存；更换服务时保持相同身份可延续记忆，新建名称可隔离资料</div>
+            </div>
+            <input class="text-field" id="profileInput" type="text" placeholder="留空则沿用旧地址映射">
+          </div>
+          <div class="row">
+            <div class="row-main"><label class="row-title" for="urlInput">服务地址</label></div>
+            <input class="text-field" id="urlInput" type="url" placeholder="例如：https://api.example.com/chat/completions">
+          </div>
+          <div class="row">
+            <div class="row-main"><label class="row-title" for="modelInput">模型 ID</label></div>
+            <input class="text-field" id="modelInput" type="text" placeholder="例如：model-id">
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <label class="row-title" for="keyInput">API 密钥</label>
+              <div class="row-sub">出于安全考虑不回显已保存的密钥</div>
+            </div>
+            <input class="text-field" id="keyInput" type="password" autocomplete="off" placeholder="输入 API 密钥">
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">在本机加密记住密钥</div>
+              <div class="row-sub">通过 Windows DPAPI 加密存储，下次双击直接上线</div>
+            </div>
+            <button class="switch" id="rememberKeySwitch" type="button" role="switch" aria-checked="false" aria-label="在本机加密记住密钥"></button>
+          </div>
+        </div>
+
+        <p class="section-label">附加角色指令（可选）</p>
+        <div class="group">
+          <div class="row row-block">
+            <textarea class="textarea-field" id="promptInput" placeholder="留空则使用内置默认角色指令…"></textarea>
+          </div>
+        </div>
+
+        <div class="action-bar">
+          <span class="inline-feedback" id="modelFeedback" role="status"></span>
+          <button class="btn btn--secondary" id="testConnBtn" type="button">测试连接</button>
+          <button class="btn btn--prominent" id="saveConnBtn" type="button">保存并连接</button>
+        </div>
+      </div>
+
+      <!-- 4. 记忆库（/recall /remember /correct /forget） -->
+      <div class="pane" id="pane-memory" hidden>
+        <div class="offline-banner" id="memoryOffline" hidden>
+          当前处于离线模式。请先在「模型与连接」中连接服务，即可检索、新增、纠正或撤回本地记忆。
+        </div>
+        <div id="memoryContent">
+          <p class="section-label">新增长期记忆（/remember）</p>
+          <div class="group">
+            <div class="row">
+              <input class="text-field text-field--grow" id="newMemoryInput" type="text" placeholder="例如：我喜欢不加糖的红茶">
+              <button class="btn btn--prominent" id="addMemoryBtn" type="button">记住</button>
+            </div>
+          </div>
+
+          <p class="section-label">检索记忆（/recall，含经历与笔记来源）</p>
+          <div class="search-row">
+            <input class="search-input" id="memorySearch" type="search" placeholder="输入关键词或日期检索，留空显示最近有效记忆…">
+            <button class="btn btn--secondary" id="searchMemoryBtn" type="button">检索</button>
+          </div>
+          <div class="group" id="memoryList"></div>
+          <div class="group" id="noteList" hidden></div>
+        </div>
+      </div>
+
+      <!-- 5. 打算与自主（/plan /think /auto） -->
+      <div class="pane" id="pane-plans" hidden>
+        <div class="offline-banner" id="plansOffline" hidden>
+          当前处于离线模式。请先在「模型与连接」中连接服务，即可管理个人打算与自主思考。
+        </div>
+        <div id="plansContent">
+          <p class="section-label">自主思考</p>
+          <div class="group">
+            <div class="row">
+              <div class="row-main">
+                <div class="row-title">立即自主判断（/think）</div>
+                <div class="row-sub">请求桌宠主动思考一次，可能会主动说话、记录推断或新建打算</div>
+              </div>
+              <button class="btn btn--tinted" id="thinkNowBtn" type="button">立即思考</button>
+            </div>
+            <div class="row">
+              <div class="row-main">
+                <div class="row-title">空闲时自动思考（/auto）</div>
+                <div class="row-sub" id="autoPolicy"></div>
+              </div>
+              <button class="switch" id="autoSwitch" type="button" role="switch" aria-checked="false" aria-label="空闲时自动思考"></button>
+            </div>
+            <div class="row">
+              <div class="row-main"><div class="row-title">首次空闲等待时间</div></div>
+              <select class="select-field" id="autoSecondsSelect" aria-label="首次空闲等待时间">
+                <option value="600">10 分钟</option>
+                <option value="1800" selected>30 分钟</option>
+                <option value="3600">1 小时</option>
+                <option value="7200">2 小时</option>
+              </select>
+            </div>
+          </div>
+          <p class="footnote">自主思考使用当前模型服务，可能产生调用费用；模型不会修改人格、撤回记忆或关闭打算。</p>
+
+          <section id="learningSection" hidden>
+            <p class="section-label" id="learningTitle"></p>
+            <div class="group" id="learningList"></div>
+          </section>
+          <p class="section-label">新增打算（/plan）</p>
+          <div class="group">
+            <div class="row">
+              <input class="text-field text-field--grow" id="newPlanInput" type="text" placeholder="例如：周末一起去散步">
+              <button class="btn btn--prominent" id="addPlanBtn" type="button">添加</button>
+            </div>
+          </div>
+
+          <p class="section-label">进行中与已暂停的打算</p>
+          <div class="group" id="plansList"></div>
+
+          <p class="section-label">成长手账（UECA Frontier）</p>
+          <div class="group" id="frontierAffectBox">
+            <div class="row">
+              <div class="row-main">
+                <div class="row-title" id="frontierMoodTitle">当下心境：加载中…</div>
+                <div class="row-sub" id="frontierFocusSub">精力、愉悦度与当前惦记的事</div>
+              </div>
+              <button class="btn btn--secondary" id="consolidateFrontierBtn" type="button">整理记忆</button>
+            </div>
+          </div>
+          <div class="group" id="frontierBoundariesList"></div>
+          <div class="group" id="frontierSelfList"></div>
+          <div class="group" id="frontierLessonsList"></div>
+          <div class="group" id="frontierProjectsList"></div>
+        </div>
+      </div>
+
+      <!-- 6. 工具库（外置增强能力与不内置扩展） -->
+      <div class="pane" id="pane-tools" hidden>
+        <p class="section-label">外置增强能力</p>
+        <div class="group">
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">浏览器冲浪</div>
+              <div class="row-sub">内置多标签浏览、网页搜索、点击填表与网页截图（默认在后台静默运行，不弹窗口）</div>
+            </div>
+            <div class="row-actions">
+              <button class="btn btn--secondary" id="toggleBrowserWinBtn" type="button">展开窗口</button>
+              <button class="switch" id="browserSwitch" type="button" role="switch" aria-checked="false" aria-label="启用浏览器冲浪"></button>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">屏幕视觉感知（只读）</div>
+              <div class="row-sub">查看当前主屏幕、局部放大与打开的窗口列表，不动键鼠</div>
+            </div>
+            <button class="switch" id="screenViewSwitch" type="button" role="switch" aria-checked="false" aria-label="启用屏幕视觉感知"></button>
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">桌面键鼠操控（CUA）</div>
+              <div class="row-sub">按你的指令点击、输入、拖拽或切换桌面窗口</div>
+            </div>
+            <button class="switch" id="cuaSwitch" type="button" role="switch" aria-checked="false" aria-label="启用桌面键鼠操控"></button>
+          </div>
+        </div>
+        <p class="footnote">以上能力默认关闭；关闭后不会向模型暴露对应工具定义，打开后立即生效。</p>
+
+        <p class="section-label">外置扩展（发行版不内置）</p>
+        <div class="group">
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">AI 钱包与支付</div>
+              <div class="row-sub">涉及资金与外部商户鉴权，基础发行版不内置</div>
+            </div>
+            <span class="tool-badge">不内置</span>
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">第三方插件（MCP / 脚本 / 本地重型模型）</div>
+              <div class="row-sub">保持主程序轻量化，基础发行版不预装第三方扩展</div>
+            </div>
+            <span class="tool-badge">不内置</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 7. 人格与数据 -->
+      <div class="pane" id="pane-data" hidden>
+        <div class="offline-banner" id="dataOffline" hidden>
+          当前处于离线模式。连接服务后可在线编辑人格正文、查看记忆统计或清空对话历史。
+        </div>
+        <div id="dataContent">
+          <p class="section-label">人格正文（workspace/CONSTITUTION.md）</p>
+          <div class="group">
+            <div class="row">
+              <div class="row-main">
+                <div class="row-title">当前人格配置</div>
+                <div class="row-sub" id="personaStat">加载中…</div>
+              </div>
+              <button class="btn btn--tinted" id="editPersonaBtn" type="button">编辑人格</button>
+            </div>
+          </div>
+
+          <p class="section-label" id="profileHeader">本地资料</p>
+          <div class="group">
+            <div class="stat-grid">
+              <div class="stat-cell">
+                <div class="stat-num" id="statDocs">—</div>
+                <div class="stat-cap">记忆文档</div>
+              </div>
+              <div class="stat-cell">
+                <div class="stat-num" id="statPlans">—</div>
+                <div class="stat-cap">活跃打算</div>
+              </div>
+              <div class="stat-cell">
+                <div class="stat-num" id="statRev">—</div>
+                <div class="stat-cap">版本修订</div>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-main">
+                <div class="row-title">本地数据目录</div>
+                <div class="row-sub" id="dataDirText">local-data</div>
+              </div>
+              <button class="btn btn--secondary" id="openDirBtn" type="button">打开目录</button>
+            </div>
+          </div>
+
+          <div class="group">
+            <button class="btn btn--row-action" id="clearHistoryBtn" type="button">清空当前对话历史</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Sheet 弹窗 -->
+    <div class="sheet-backdrop" id="sheetBackdrop" hidden>
+      <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+        <h3 id="sheetTitle"></h3>
+        <p id="sheetDesc"></p>
+        <div id="sheetBody"></div>
+        <div class="action-bar" style="margin-top:14px">
+          <button class="btn btn--secondary" id="sheetCancel" type="button">取消</button>
+          <button class="btn btn--prominent" id="sheetConfirm" type="button">确定</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+<script type="module" src="settings.mjs"></script>
+</body>
+</html>

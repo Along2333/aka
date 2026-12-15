@@ -1,0 +1,11 @@
+{
+    "coreTestExit":  0,
+    "coreSummary":  "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\r | test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s\r",
+    "capturedAt":  "2026-12-15T13:09:43.6081415+08:00",
+    "petJsTestExit":  0,
+    "petRsTestExit":  0,
+    "petJsSummary":  "ℹ tests 19\r | ℹ pass 19\r | ℹ fail 0\r",
+    "repo":  "f:\\Antigravity\\aka-shell-public",
+    "petRsSummary":  "test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\r",
+    "gitHead":  "1815c6d"
+}
