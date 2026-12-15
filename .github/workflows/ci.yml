@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            aka-core -> target
+            aka-pet -> target
+
+      - name: Run Rust tests (aka-core & aka-pet)
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: |
+          cargo test --locked --manifest-path aka-core/Cargo.toml
+          cargo test --locked --manifest-path aka-pet/Cargo.toml
+
+      - name: Run Node tests
+        shell: pwsh
+        run: |
+          node --test "aka-pet/tests/*.test.mjs"

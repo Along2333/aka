@@ -1,17 +1,40 @@
-# Aka Shell · Windows 独立桌宠
+# Aka · Windows 独立 AI 桌宠
 
 [English](README.md)
 
-解压到可写的空目录，双击 `Aka.exe`。安装 WebView2 Runtime 后，无需 API 即可显示赤狐 Aka、拖动和打开配置面板。聊天与自主思考需要模型服务。
+**Aka** 是一个运行在 Windows 任务栏上的轻量独立桌面伴侣（Rust + Tauri + SQLite），内置原创默认形象**赤狐 Aka（阿卡）**。解压到任意可写目录双击 `Aka.exe` 即可离线运行桌宠互动与配置面板；接入任意 OpenAI 兼容模型后，开启对话、记忆、工具能力与 **UECA Frontier** 长期成长与自主反思。
+
+## 核心能力
+
+- **离线可用的桌面本体与物理手感**：内置矢量骨骼赤狐 Aka（`web/fox.mjs`），支持任务栏边缘自主漫步、鼠标悬停/视线跟随、拖拽摆动与甩飞物理反弹、睡眠模式与多分辨率图标。
+- **UECA Frontier 持续自我与记忆系统**（接入模型后对默认人设及任意自定义人设自动生效）：
+  - SQLite 作为关键状态的权威来源，保存跨会话对话、可检索/更正/撤回的长期记忆与定时提醒；
+  - 持续维护情感场（效价/唤醒度/精力）、自我认知与独立审美观点、时间作用域用户边界、语义化经验纠正与彻底遗忘、个人打算与好奇心种子；
+  - 即使关闭所有外部工具，仍支持空闲时的自主回忆、反思、兴趣演化与日记记录（详见 [docs/UECA-Frontier.md](docs/UECA-Frontier.md)）。
+- **自然的桌面对话体验**：
+  - 自动分段气泡回复、思考期间仅在头顶飘出思考泡（不弹回复框）、发送后自动收起紧凑多行输入框；
+  - 内置 24 个聊天表情，支持在 `local-data/stickers/` 放入自定义 PNG/WebP/GIF 表情并热加载；
+  - 支持图片粘贴（`Ctrl+V`）多模态识别、语音输入与选项卡片（`pet_ask`）。
+- **默认关闭、按需授权的工具库**：
+  - 在配置面板「工具库」中独立开关 **内置可收起浏览器（WebView2 多标签）**、**屏幕视觉感知** 与 **桌面键鼠操作（CUA）**；三项默认关闭，未开启时不会向模型暴露对应工具。
+- **自定义形象与人格**：
+  - 支持导入自定义透明 PNG / WebP / GIF 图片，或导入兼容格式的 Live2D 模型包，随时可一键切回赤狐 Aka；
+  - 支持多档案隔离与独立人格编辑。
 
 ## 架构
 
-- `aka-pet/` 用 Tauri 承载设置、形象、桌面交互和主动消息收件箱。内置赤狐 Aka 由 `web/fox.mjs` 绘制。
-- `aka-core/` 是独立 Rust 子进程。外壳通过标准输入输出交换 JSON，内核用 SQLite 保存对话、可检索及更正或撤回的记忆、打算、自主策略与学习记录。
+- `aka-pet/`：Tauri 桌面外壳，承载角色渲染、桌面物理与任务栏交互、气泡与配置面板、工具桥接及主动消息收件箱。
+- `aka-core/`：独立 Rust 子进程，通过标准输入输出与外壳交换 JSON；内置 SQLite 存储、记忆检索、代理工具循环与 UECA Frontier 状态机。
 
-## 编译和测试
+## 快速开始
 
-在 Windows x64 上准备稳定版 Rust、对应的 Windows 编译工具链（MSVC 需 C++ 生成工具和 Windows SDK）、Node.js 24 和 WebView2 Runtime。首次构建需要获取 Cargo 依赖。用 PowerShell 在仓库根目录运行，便携目录须尚未创建。
+### 方式一：下载预编译包（推荐）
+
+从 [Releases](../../releases) 下载 `Aka-windows-x64.zip`，解压到可写的空目录后双击 `Aka.exe`（需系统已安装 Windows WebView2 Runtime，Windows 10/11 通常已内置）。
+
+### 方式二：从源码编译和测试
+
+在 Windows x64 上准备稳定版 Rust（含 MSVC C++ 生成工具与 Windows SDK）、Node.js 20+ 和 WebView2 Runtime。在仓库根目录用 PowerShell 运行：
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -25,20 +48,21 @@ foreach ($crate in 'aka-core','aka-pet') {
 }
 node --test "aka-core/tests/*.test.mjs" "aka-pet/tests/*.test.mjs"
 if ($LASTEXITCODE) { throw 'Node tests failed' }
-New-Item -ItemType Directory target/portable
+New-Item -ItemType Directory -Force target/portable | Out-Null
 Copy-Item target/release/aka-pet.exe target/portable/Aka.exe
 Copy-Item target/release/aka-core.exe,target/release/WebView2Loader.dll,aka-pet/Start-Aka.ps1 target/portable/
 Start-Process ./target/portable/Aka.exe
 ```
 
-## 使用
+## 配置与扩展
 
-1. 齿轮 → **模型与连接**。填写完整的 Chat Completions 地址、模型 ID 和所需密钥，然后选择“保存并连接”。地址示例为 `https://api.example.com/v1/chat/completions`。仅回环地址允许 HTTP。也可运行便携目录里的 `Start-Aka.ps1`，按提示输入本次启动的凭据。
-2. 在“附加角色指令”中描述语气，例如“用简短的中文回答，不确定时说明原因”。连接后可在 **人格与数据 → 编辑人格** 中写入该档案的人格。默认没有预设关系。
-3. 在 **桌宠与外观 → 角色形象** 中导入 PNG、WebP、GIF 或 JPEG，或选择“导入 Live2D”并指定自己的模型目录。需要一套匹配的 `.model3.json`、本渲染器格式的 `.rig.json`（含 canvas、params、drawables）、`.rig.bin` 和一张 PNG 或 WebP 图集。普通 Cubism 的 `.moc3` 无法直接加载。导入器只保存这四项，不会复制外部动作文件。可随时切回赤狐 Aka。
+1. **连接模型**：点击角色旁齿轮进入 **模型与连接**，填写完整的 Chat Completions 地址（例如 `https://api.example.com/v1/chat/completions`）、模型 ID 与 API Key，点击「保存并连接」。明文 HTTP 仅允许回环地址（`127.0.0.1` / `localhost`）。也可运行 `Start-Aka.ps1` 仅在本次会话临时注入凭据。
+2. **自定义人格**：默认自带赤狐 Aka 人设并自动启用 UECA Frontier；连接后可在 **人格与数据 → 编辑人格** 中为当前档案编写专属人格。
+3. **自定义形象**：在 **桌宠与外观 → 角色形象** 中导入 PNG / WebP / GIF / JPEG，或导入包含 `.model3.json`、`.rig.json`、`.rig.bin` 与图集（PNG/WebP）的 Live2D 目录（普通 Cubism `.moc3` 无法直接加载）。
+4. **自定义表情包**：将 `.png` / `.webp` / `.gif` 放入可执行文件旁的 `local-data/stickers/`，文件名即表情触发词（如 `摸头.png` → `[摸头]`）。
 
-## 隐私与分发
+## 隐私与许可
 
-程序在可执行文件旁创建 `local-data/`（档案、设置、导入素材）和 `webview/`（浏览器数据）。默认不保存密钥，可选 Windows 本机加密。聊天和自主请求会把相关消息、人格、记忆及事件发送到配置的服务。切换服务前检查档案。请只分发干净构建，勿分享运行过的目录。
+程序仅在可执行文件旁创建 `local-data/`（档案、SQLite、设置、导入素材）和 `webview/`（浏览器缓存）。API Key 默认不落盘，可选使用 Windows DPAPI 本机加密保存。对话与自主反思会将相关上下文发送到你配置的模型服务。分发构建包时请仅分发干净的构建目录，勿包含运行后的 `local-data/`。
 
-源自 Coopanion 的独立组件，按 [AGPL-3.0-or-later](LICENSE) 分发。发布二进制时一并提供对应版本源码。仅导入你有权使用的素材。
+本项目源自 Coopanion 独立组件，按 [AGPL-3.0-or-later](LICENSE) 开源分发。发布二进制时请一并提供对应版本源码，并仅导入你有权使用的第三方素材。

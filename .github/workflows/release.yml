@@ -1,0 +1,67 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            aka-core -> target
+            aka-pet -> target
+
+      - name: Test and build release binaries
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target
+          RUSTFLAGS: "-D warnings"
+        run: |
+          foreach ($crate in 'aka-core','aka-pet') {
+            cargo test --locked --manifest-path "$crate/Cargo.toml"
+            cargo build --locked --release --manifest-path "$crate/Cargo.toml"
+          }
+          node --test "aka-pet/tests/*.test.mjs"
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Aka | Out-Null
+          Copy-Item target/release/aka-pet.exe dist/Aka/Aka.exe
+          Copy-Item target/release/aka-core.exe dist/Aka/aka-core.exe
+          Copy-Item target/release/WebView2Loader.dll dist/Aka/WebView2Loader.dll
+          Copy-Item aka-pet/Start-Aka.ps1 dist/Aka/Start-Aka.ps1
+          Copy-Item LICENSE,README.md,README_zh.md dist/Aka/
+          Compress-Archive -Path dist/Aka/* -DestinationPath dist/Aka-windows-x64.zip -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aka-windows-x64
+          path: dist/Aka-windows-x64.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Aka-windows-x64.zip
+          generate_release_notes: true

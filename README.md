@@ -1,17 +1,40 @@
-# Aka Shell for Windows
+# Aka · Standalone AI Desktop Companion for Windows
 
 [简体中文](README_zh.md)
 
-Extract into an empty writable folder and run `Aka.exe`. With WebView2 Runtime installed, the crimson fox Aka, dragging and settings work without an API. Chat and autonomous reflection require a model.
+**Aka** is a lightweight standalone Windows desktop companion built with Rust, Tauri, and SQLite, featuring the original default crimson fox **Aka**. Extract into any writable folder and run `Aka.exe` to use the desktop pet and settings panel offline; connect any OpenAI-compatible Chat Completions API to enable conversation, long-term memory, optional tools, and **UECA Frontier** continuous self-growth.
+
+## Features
+
+- **Offline-Ready Desktop Pet & Physics**: Built-in rigged SVG crimson fox (`web/fox.mjs`) with taskbar roaming, cursor gaze tracking, drag pendulum lag, throw/bounce physics, sleep posture, and multi-resolution app icon.
+- **UECA Frontier Continuous Self & Memory** (activates automatically for both the default Aka persona and custom personas once a model is connected):
+  - SQLite-authoritative state for cross-session dialogue, searchable/correctable/retractable long-term memories, and persistent reminders;
+  - Continuous affect field (valence/arousal/energy), evolving self-model and independent viewpoints, time-scoped user boundaries, semantic lesson revision and hard forget, personal projects, and curiosity seeds;
+  - Autonomous idle reflection, recall, interest evolution, and private journaling even with all external tools disabled (see [docs/UECA-Frontier.md](docs/UECA-Frontier.md)).
+- **Natural Desktop Conversation**:
+  - Auto-segmented speech bubbles, head-floating thought bubbles while thinking, and a compact auto-wrapping composer that folds after sending;
+  - 24 built-in inline chat stickers plus hot-reloaded custom stickers from `local-data/stickers/`;
+  - Clipboard image paste (`Ctrl+V`) for vision models, voice input, and structured option cards (`pet_ask`).
+- **Opt-In Tool Library (Off by Default)**:
+  - Independent switches in Settings → Tool Library for **built-in collapsible browser (multi-tab WebView2)**, **screen visual perception**, and **desktop input control (CUA)**. Disabled tools are not exposed to the model.
+- **Custom Avatars & Profiles**:
+  - Import transparent PNG, WebP, GIF, or JPEG images, or compatible Live2D packs, and switch back to crimson fox Aka anytime;
+  - Isolated per-profile storage and custom persona editing.
 
 ## Architecture
 
-- `aka-pet/` hosts the settings panel, desktop interaction, avatars and proactive inbox in Tauri. The built-in fox is drawn by `web/fox.mjs`.
-- `aka-core/` runs as a Rust child process, exchanging JSON over standard I/O. SQLite stores conversations, searchable memories with corrections and withdrawals, intentions, autonomy policies and learning records.
+- `aka-pet/`: Tauri desktop shell handling rendering, physics, taskbar interaction, speech bubbles, settings window, tool bridge, and proactive inbox.
+- `aka-core/`: Standalone Rust child process communicating over stdio JSON, managing SQLite storage, memory retrieval, tool loop, and UECA Frontier state.
 
-## Build and test
+## Quick Start
 
-Use Windows x64, stable Rust with a matching Windows toolchain (C++ Build Tools and Windows SDK for MSVC), Node.js 24 and WebView2 Runtime. The first build downloads Cargo dependencies. Run PowerShell at the repository root with a fresh portable directory.
+### Option 1: Prebuilt Portable Zip
+
+Download `Aka-windows-x64.zip` from [Releases](../../releases), extract to an empty writable folder, and run `Aka.exe` (requires Windows WebView2 Runtime, preinstalled on most Windows 10/11 systems).
+
+### Option 2: Build & Test from Source
+
+Requires Windows x64, stable Rust (MSVC C++ Build Tools + Windows SDK), Node.js 20+, and WebView2 Runtime. Run in PowerShell from the repository root:
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -25,20 +48,21 @@ foreach ($crate in 'aka-core','aka-pet') {
 }
 node --test "aka-core/tests/*.test.mjs" "aka-pet/tests/*.test.mjs"
 if ($LASTEXITCODE) { throw 'Node tests failed' }
-New-Item -ItemType Directory target/portable
+New-Item -ItemType Directory -Force target/portable | Out-Null
 Copy-Item target/release/aka-pet.exe target/portable/Aka.exe
 Copy-Item target/release/aka-core.exe,target/release/WebView2Loader.dll,aka-pet/Start-Aka.ps1 target/portable/
 Start-Process ./target/portable/Aka.exe
 ```
 
-## Setup
+## Setup & Customization
 
-1. Open the gear → **模型与连接**. Enter a full Chat Completions endpoint such as `https://api.example.com/v1/chat/completions`, model ID and any required key. Choose **保存并连接**. HTTP is allowed only on loopback. Alternatively, run the portable folder's `Start-Aka.ps1` to enter credentials at launch.
-2. Use **附加角色指令** for style, e.g. “Keep answers short and flag uncertainty.” Once connected, use **人格与数据 → 编辑人格** to write a profile-specific persona. No relationship is predefined.
-3. In **桌宠与外观 → 角色形象**, import a PNG, WebP, GIF or JPEG, or select **导入 Live2D** and choose your model folder. Supply matching `.model3.json`, renderer-specific `.rig.json` (canvas, params, drawables), `.rig.bin` and one PNG or WebP atlas. Standard Cubism `.moc3` files cannot be loaded directly. Only these four inputs are stored. External motion files are omitted. Select **赤狐 Aka** to return to the fox.
+1. **Connect a Model**: Open the gear → **模型与连接**, enter a full Chat Completions URL (e.g. `https://api.example.com/v1/chat/completions`), model ID, and API key, then choose **保存并连接**. Plain HTTP is restricted to loopback (`127.0.0.1` / `localhost`). You can also launch via `Start-Aka.ps1` to pass credentials for a single session without saving them.
+2. **Persona**: Ships with the default crimson fox Aka persona with UECA Frontier enabled automatically; customize per-profile personas under **人格与数据 → 编辑人格**.
+3. **Custom Avatars**: Import PNG, WebP, GIF, or JPEG images, or a Live2D folder containing `.model3.json`, renderer-specific `.rig.json`, `.rig.bin`, and a PNG/WebP atlas (standard Cubism `.moc3` files cannot be loaded directly).
+4. **Custom Stickers**: Drop `.png`, `.webp`, or `.gif` files into `local-data/stickers/` next to `Aka.exe`. File basenames become `[name]` sticker tokens automatically.
 
-## Privacy and distribution
+## Privacy & License
 
-The app creates `local-data/` (profiles, settings and imported assets) and `webview/` (browser data) next to the executable. Saving keys with Windows encryption is opt-in. Chat and autonomous requests send relevant messages, persona, memories and events to the configured service. Review your profile before changing services. Distribute clean builds only. Keep used folders private.
+The app stores all runtime data beside the executable in `local-data/` (profiles, SQLite, settings, imported assets) and `webview/` (browser cache). Saving API keys via Windows DPAPI is opt-in. Chat and autonomous reflection send relevant context to your configured model endpoint. Distribute clean builds only; never share a used `local-data/` directory.
 
-Derived from standalone Coopanion components under [AGPL-3.0-or-later](LICENSE). Provide matching source with binary releases. Use only assets you have permission to use.
+Derived from standalone Coopanion components under [AGPL-3.0-or-later](LICENSE). Provide matching source with binary releases and only import assets you have permission to use.
