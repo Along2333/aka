@@ -69,6 +69,8 @@ enum Command {
         browser: bool,
         screen_view: bool,
         cua: bool,
+        #[serde(default)]
+        terminal: bool,
     },
     Frontier {
         action: String,
@@ -392,16 +394,19 @@ impl Runtime {
                     browser,
                     screen_view,
                     cua,
+                    terminal,
                 }) => {
                     self.permissions = ToolPermissions {
                         browser,
                         screen_view,
                         cua,
+                        terminal,
                     };
                     Ok(json!({
                         "browser": browser,
                         "screenView": screen_view,
-                        "cua": cua
+                        "cua": cua,
+                        "terminal": terminal
                     }))
                 }
                 Ok(Command::Frontier {
@@ -548,11 +553,12 @@ impl Runtime {
         }
         let lookup_enabled = matches!(job.source, Source::User) && context.data.is_some();
         let effective_perms = if reflecting {
-            // Hard invariant: background reflection NEVER allows CUA or screen capture.
+            // Hard invariant: background reflection NEVER allows CUA, terminal, or screen capture.
             ToolPermissions {
                 browser: self.permissions.browser,
                 screen_view: false,
                 cua: false,
+                terminal: false,
             }
         } else {
             self.permissions

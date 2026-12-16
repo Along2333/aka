@@ -1,6 +1,7 @@
 import { Motion, reactions } from './motion.mjs';
 import { desktopRenderer } from './renderer.mjs';
-import { strings } from './strings.mjs';
+import { resolveLocale, strings } from './strings.mjs';
+import { startDomI18n, translateText } from './i18n.mjs';
 import { createInbox } from './inbox.mjs';
 import { speechBeats, beatHoldMs } from './speech.mjs';
 import { BUILTIN_STICKERS, getStickers, setStickers, renderStickerFragment, tokenizeTypingUnits } from './stickers.mjs';
@@ -10,16 +11,15 @@ const { listen } = window.__TAURI__.event;
 const $ = selector => document.querySelector(selector);
 const motion = new Motion(matchMedia('(prefers-reduced-motion: reduce)').matches);
 const actor = await desktopRenderer($('#actor'));
-const ui = strings(navigator.language);
-document.documentElement.lang = navigator.language;
+let uiLang = resolveLocale(navigator.language);
+let ui = strings(uiLang);
+let domI18n = null;
+document.documentElement.lang = uiLang === 'zh' ? 'zh-CN' : uiLang;
 
 function label(button, text) {
   if (!button) return;
   button.title = text;
   button.setAttribute('aria-label', text);
-}
-for (const button of document.querySelectorAll('button')) {
-  if (ui[button.id]) label(button, ui[button.id]);
 }
 
 const dock = $('#dock');
@@ -34,9 +34,16 @@ const emojiPop = $('#emoji-pop');
 let pendingImages = [];
 let voiceRec = null;
 let voiceActive = false;
-input.placeholder = '';
-input.setAttribute('aria-label', ui.chat);
-if (emojiPop) emojiPop.setAttribute('aria-label', ui.emoji);
+
+function applyUiLabels() {
+  for (const button of document.querySelectorAll('button')) {
+    if (ui[button.id]) label(button, ui[button.id]);
+  }
+  input.placeholder = '';
+  input.setAttribute('aria-label', ui.chat);
+  if (emojiPop) emojiPop.setAttribute('aria-label', ui.emoji);
+}
+applyUiLabels();
 
 function autoSizeInput() {
   input.style.height = 'auto';
@@ -170,7 +177,7 @@ micBtn?.addEventListener('click', () => {
   rec.onend = () => {
     const hadText = Boolean(input.value.trim());
     stopVoice();
-    if ($('#reply')?.textContent === '正在听你说…') bubble('');
+    if ($('#reply')?.textContent === translateText(uiLang, '正在听你说…')) bubble('');
     if (hadText) input.focus();
   };
   try {
@@ -700,6 +707,19 @@ function applySettings(payload) {
   }
   const s = payload.settings;
   if (!s) return;
+  const nextLanguage = typeof s.uiLanguage === 'string' ? s.uiLanguage : 'auto';
+  if (!domI18n) {
+    domI18n = startDomI18n(nextLanguage);
+    uiLang = domI18n.locale;
+    ui = strings(uiLang);
+    applyUiLabels();
+  } else if (nextLanguage !== domI18n.raw) {
+    domI18n.setLanguage(nextLanguage);
+    uiLang = domI18n.locale;
+    ui = strings(uiLang);
+    applyUiLabels();
+    renderComposerImages();
+  }
   if (s.figureMode && actor.setFigure) {
     actor.setFigure(s.figureMode).catch(err => console.warn('Switch figure failed', err));
   }
@@ -958,7 +978,8 @@ function speak(rawText) {
   playSpeechBeat(0);
 }
 
-function bubble(text, { sticky = false } = {}) {
+function bubble(rawText, { sticky = false } = {}) {
+  const text = rawText ? translateText(uiLang, rawText) : rawText;
   setThinkingCloud(false);
   clearSpeech();
   clearAsk(false);

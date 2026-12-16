@@ -195,7 +195,11 @@ test('terminal accepts plain text and uses its own session without a desktop hos
 
 const memory = (client, action, props = {}) => client.call({ op: 'memory', action, ...props });
 const think = client => client.call({ op: 'think', session: 'a' });
-const savedContext = req => JSON.parse(req.body.messages.find(m => m.name === 'memory_context').content);
+const savedContext = req => {
+  const system = req.body.messages.find(m => m.role === 'system')?.content || '';
+  const match = /<memory_context>\n([\s\S]*?)\n<\/memory_context>/.exec(system);
+  return match ? JSON.parse(match[1]) : {};
+};
 const document = (key, value) => ({ key, text: typeof value === 'string' ? value : JSON.stringify(value) });
 
 test('retrieval selects the latest applied persona, valid events and only active intentions', async t => {
@@ -421,12 +425,16 @@ test('a new session receives dated preferences without replaying earlier replies
   assert.equal(result.error, 'source_unavailable');
 });
 
-test('desktop telemetry is separate from the user turn and is not copied to the next session history', async t => {
+test('desktop observation is delivered inline and is not copied to the next session history', async t => {
   const { open, requests } = await fixture(t, res => answer(res, 'ok'));
   const client = open();
   await client.call(chat('[空间与体感感知: 2D位置: 任务栏]\n早安'));
-  assert.equal(requests[0].body.messages.at(-2).name, 'desktop_event');
-  assert.equal(requests[0].body.messages.at(-1).content, '早安');
+  const messages = requests[0].body.messages;
+  assert.ok(!messages.some(m => m.name === 'desktop_event'));
+  assert.equal(
+    messages.at(-1).content,
+    '<desktop_observation>[空间与体感感知: 2D位置: 任务栏]</desktop_observation>\n早安'
+  );
   assert.equal((await history(client)).turns[0].text, '早安');
 });
 test('a lone shared word in a long question needs corroboration or a narrower search', async t => {

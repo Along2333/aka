@@ -71,7 +71,7 @@
           当前处于离线模式。请先在「模型与连接」中连接服务，即可查看历史对话并直接与桌宠聊天。
         </div>
         <div class="chat-shell" id="chatShell">
-          <div class="chat-log" id="chatLog" role="log" aria-live="polite"></div>
+          <div class="chat-log" id="chatLog" role="log" aria-live="polite" data-i18n-skip></div>
           <div class="chat-compose-wrap">
             <div class="chat-sticker-tray" id="chatStickerTray" hidden role="listbox" aria-label="选择表情">
               <div class="chat-sticker-grid" id="chatStickerGrid"></div>
@@ -94,6 +94,17 @@
 
       <!-- 1. 桌宠与外观 -->
       <div class="pane" id="pane-pet">
+        <p class="section-label">界面语言</p>
+        <div class="group">
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">界面语言</div>
+              <div class="row-sub">选择界面文案与预设人格的语言，默认跟随系统</div>
+            </div>
+            <select class="select-field" id="uiLanguageSelect" aria-label="界面语言"></select>
+          </div>
+        </div>
+
         <p class="section-label">状态控制</p>
         <div class="group">
           <div class="row">
@@ -412,6 +423,13 @@
             </div>
             <button class="switch" id="cuaSwitch" type="button" role="switch" aria-checked="false" aria-label="启用桌面键鼠操控"></button>
           </div>
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">受控终端执行（Terminal）</div>
+              <div class="row-sub">按需挂载终端命令执行（带超时与输出限长）；关闭时同时拦截 CUA 向终端窗口或运行框输入</div>
+            </div>
+            <button class="switch" id="terminalSwitch" type="button" role="switch" aria-checked="false" aria-label="启用受控终端执行"></button>
+          </div>
         </div>
         <p class="footnote">以上能力默认关闭；关闭后不会向模型暴露对应工具定义，打开后立即生效。</p>
 
@@ -440,6 +458,9 @@
           当前处于离线模式。连接服务后可在线编辑人格正文、查看记忆统计或清空对话历史。
         </div>
         <div id="dataContent">
+          <p class="section-label">预设种子人格</p>
+          <div class="group" id="seedPersonaList"></div>
+
           <p class="section-label">人格正文（workspace/CONSTITUTION.md）</p>
           <div class="group">
             <div class="row">

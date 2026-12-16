@@ -123,8 +123,13 @@ fn connect_with(
         "AKA_SYSTEM_PROMPT",
         format!("{prompt}\n{}{sticker_hint}", model_text::EXPRESSION),
     );
+    let core_bin = if cfg!(windows) {
+        "aka-core.exe"
+    } else {
+        "aka-core"
+    };
     let opened = Client::open(
-        &root.join("aka-core.exe"),
+        &root.join(core_bin),
         &root.join("local-data").join(&profile),
     );
     env::remove_var("AKA_API_KEY");
@@ -149,7 +154,16 @@ fn sync_permissions_env(cfg: &Settings) {
         if cfg.allow_screen_view { "1" } else { "0" },
     );
     env::set_var("AKA_ALLOW_CUA", if cfg.allow_cua { "1" } else { "0" });
-    browser::set_tool_permissions(cfg.allow_browser, cfg.allow_screen_view, cfg.allow_cua);
+    env::set_var(
+        "AKA_ALLOW_TERMINAL",
+        if cfg.allow_terminal { "1" } else { "0" },
+    );
+    browser::set_tool_permissions(
+        cfg.allow_browser,
+        cfg.allow_screen_view,
+        cfg.allow_cua,
+        cfg.allow_terminal,
+    );
 }
 
 fn sync_core_permissions(state: &AppState, cfg: &Settings) {
@@ -158,13 +172,15 @@ fn sync_core_permissions(state: &AppState, cfg: &Settings) {
         let browser = cfg.allow_browser;
         let screen_view = cfg.allow_screen_view;
         let cua = cfg.allow_cua;
+        let terminal = cfg.allow_terminal;
         std::thread::spawn(move || {
             if let Ok(mut core) = client.lock() {
                 let _ = core.call(json!({
                     "op": "permissions",
                     "browser": browser,
                     "screen_view": screen_view,
-                    "cua": cua
+                    "cua": cua,
+                    "terminal": terminal
                 }));
             }
         });
@@ -973,6 +989,20 @@ fn open_data_dir(state: tauri::State<AppState>) -> Result<(), String> {
     #[cfg(windows)]
     {
         Command::new("explorer.exe")
+            .arg(&dir)
+            .spawn()
+            .map_err(|_| "open_dir_failed".to_owned())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|_| "open_dir_failed".to_owned())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
             .arg(&dir)
             .spawn()
             .map_err(|_| "open_dir_failed".to_owned())?;

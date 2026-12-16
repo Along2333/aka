@@ -23,6 +23,7 @@ pub struct ToolPermissions {
     pub browser: bool,
     pub screen_view: bool,
     pub cua: bool,
+    pub terminal: bool,
 }
 
 impl ToolPermissions {
@@ -36,6 +37,7 @@ impl ToolPermissions {
             browser: flag("AKA_ALLOW_BROWSER"),
             screen_view: flag("AKA_ALLOW_SCREEN_VIEW"),
             cua: flag("AKA_ALLOW_CUA"),
+            terminal: flag("AKA_ALLOW_TERMINAL"),
         }
     }
 }
@@ -142,6 +144,14 @@ pub fn mount_tool_groups(
                     denied.push("cua".into());
                 }
             }
+            "terminal" => {
+                if authorized.terminal {
+                    mounted.terminal = true;
+                    newly_mounted.push("terminal");
+                } else {
+                    denied.push("terminal".into());
+                }
+            }
             _ => denied.push(lower),
         }
     }
@@ -166,7 +176,8 @@ pub fn tool_definitions(
     let perms = ToolPermissions {
         browser: authorized.browser && mounted.browser,
         screen_view: authorized.screen_view && mounted.screen_view,
-        cua: authorized.cua && mounted.cua,
+        cua: !is_background && authorized.cua && mounted.cua,
+        terminal: !is_background && authorized.terminal && mounted.terminal,
     };
     let mut tools = vec![
         json!({
@@ -487,15 +498,18 @@ pub fn tool_definitions(
     if has_bridge && authorized.screen_view && !perms.screen_view {
         unmounted.push("screen");
     }
-    if has_bridge && authorized.cua && !perms.cua {
+    if !is_background && has_bridge && authorized.cua && !perms.cua {
         unmounted.push("cua");
+    }
+    if !is_background && authorized.terminal && !perms.terminal {
+        unmounted.push("terminal");
     }
     if !unmounted.is_empty() {
         tools.push(json!({
             "type": "function",
             "function": {
                 "name": "tools_mount",
-                "description": "Load authorized external tool groups on demand for this turn only when needed: 'browser' (web browsing/fetch), 'screen' (camera screenshot & window capture), 'cua' (desktop mouse/keyboard control). Keeps casual chat lightweight.",
+                "description": "Load authorized external tool groups on demand for this turn only when needed: 'browser' (web browsing/fetch), 'screen' (camera screenshot & window capture), 'cua' (desktop mouse/keyboard control), 'terminal' (controlled shell command execution). Keeps casual chat lightweight.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -880,6 +894,34 @@ pub fn tool_definitions(
         ]);
     }
 
+    if !is_background && perms.terminal {
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "cua_terminal",
+                "description": "Run a non-interactive shell command on the user's machine with a strict timeout (1-30s) and bounded output when terminal permission is enabled.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {
+                            "type": "string",
+                            "description": "Non-interactive shell command to execute."
+                        },
+                        "cwd": {
+                            "type": "string",
+                            "description": "Optional working directory path."
+                        },
+                        "timeout_secs": {
+                            "type": "integer",
+                            "description": "Timeout in seconds (1 to 30, default 15)."
+                        }
+                    },
+                    "required": ["command"]
+                }
+            }
+        }));
+    }
+
     tools
 }
 
@@ -1006,6 +1048,117 @@ pub fn html_to_text(html: &str) -> String {
         }
     }
     clean
+}
+
+async fn run_terminal_command(command: &str, cwd: Option<&str>, timeout_secs: u64) -> Value {
+    use std::io::Read;
+    use std::process::{Command as ProcessCommand, Stdio};
+    use std::time::Instant;
+
+    const MAX_CAPTURE_BYTES: usize = 32 * 1024;
+    const MAX_STREAM_CHARS: usize = 4000;
+
+    let cmd_str = command.to_owned();
+    let cwd_opt = cwd.map(str::to_owned);
+    let (tx, rx) = tokio::sync::oneshot::channel::<Value>();
+
+    std::thread::spawn(move || {
+        #[cfg(windows)]
+        let mut cmd = {
+            use std::os::windows::process::CommandExt;
+            let mut c = ProcessCommand::new("powershell");
+            let wrapped = format!(
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {cmd_str}"
+            );
+            c.args(["-NoProfile", "-NonInteractive", "-Command", &wrapped]);
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = ProcessCommand::new("sh");
+            c.args(["-c", &cmd_str]);
+            c
+        };
+
+        if let Some(ref dir) = cwd_opt {
+            cmd.current_dir(dir);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = tx.send(json!({
+                    "ok": false,
+                    "error": format!("spawn_failed: {e}")
+                }));
+                return;
+            }
+        };
+
+        fn drain_capped<R: Read + Send + 'static>(
+            pipe: Option<R>,
+        ) -> std::thread::JoinHandle<Vec<u8>> {
+            std::thread::spawn(move || {
+                let mut out = Vec::new();
+                if let Some(mut r) = pipe {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = r.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        if out.len() < MAX_CAPTURE_BYTES {
+                            let take = n.min(MAX_CAPTURE_BYTES - out.len());
+                            out.extend_from_slice(&buf[..take]);
+                        }
+                    }
+                }
+                out
+            })
+        }
+
+        let out_handle = drain_capped(child.stdout.take());
+        let err_handle = drain_capped(child.stderr.take());
+
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        let mut timed_out = false;
+        let exit_code = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.code(),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        timed_out = true;
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                Err(_) => break None,
+            }
+        };
+
+        let out_bytes = out_handle.join().unwrap_or_default();
+        let err_bytes = err_handle.join().unwrap_or_default();
+        let stdout = truncate_chars(&String::from_utf8_lossy(&out_bytes), MAX_STREAM_CHARS);
+        let stderr = truncate_chars(&String::from_utf8_lossy(&err_bytes), MAX_STREAM_CHARS);
+
+        let _ = tx.send(json!({
+            "ok": !timed_out && exit_code == Some(0),
+            "timed_out": timed_out,
+            "exit_code": exit_code,
+            "stdout": stdout.trim_end(),
+            "stderr": stderr.trim_end(),
+        }));
+    });
+
+    match rx.await {
+        Ok(v) => v,
+        Err(_) => json!({ "ok": false, "error": "terminal_worker_cancelled" }),
+    }
 }
 
 async fn run_web_fetch(raw_url: &str) -> Value {
@@ -1520,6 +1673,38 @@ pub async fn execute_tool(
                 }
             }
         }
+        "cua_terminal" => {
+            if !perms.terminal {
+                json!({ "ok": false, "error": "terminal_disabled" })
+            } else {
+                let command = args["command"].as_str().unwrap_or("").trim().to_owned();
+                if command.is_empty() {
+                    json!({ "ok": false, "error": "missing_command" })
+                } else {
+                    let cwd = args["cwd"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let timeout_secs = args["timeout_secs"]
+                        .as_u64()
+                        .unwrap_or(15)
+                        .clamp(1, 30);
+                    if let Some(b) = bridge {
+                        let _ = b
+                            .call(
+                                "pet_notify",
+                                &json!({
+                                    "status": "正在执行终端命令…",
+                                    "act": "type-comment"
+                                }),
+                            )
+                            .await;
+                    }
+                    run_terminal_command(&command, cwd.as_deref(), timeout_secs).await
+                }
+            }
+        }
         cua_tool if cua_tool.starts_with("cua_") => {
             if !perms.cua {
                 json!({ "ok": false, "error": "cua_disabled" })
@@ -1630,6 +1815,7 @@ mod tests {
             browser: true,
             screen_view: true,
             cua: true,
+            terminal: true,
         };
         let casual = tool_definitions(true, false, auth_all, none);
         let c_names = names(&casual);
@@ -1637,8 +1823,9 @@ mod tests {
         assert!(!c_names.contains(&"browser_open"));
         assert!(!c_names.contains(&"pet_look_screen"));
         assert!(!c_names.contains(&"cua_click"));
+        assert!(!c_names.contains(&"cua_terminal"));
 
-        // Mounting only `browser` exposes browser tools while keeping screen/cua unmounted
+        // Mounting only `browser` exposes browser tools while keeping screen/cua/terminal unmounted
         let mut mounted = ToolPermissions::default();
         let res = mount_tool_groups(&json!({ "groups": ["browser"] }), auth_all, &mut mounted);
         assert_eq!(res["ok"], true);
@@ -1649,23 +1836,48 @@ mod tests {
         assert!(b_names.contains(&"tools_mount"));
         assert!(!b_names.contains(&"pet_look_screen"));
         assert!(!b_names.contains(&"cua_click"));
+        assert!(!b_names.contains(&"cua_terminal"));
 
-        // Attempting to mount unauthorized CUA is denied
+        // Attempting to mount unauthorized CUA or terminal is denied
         let auth_browser_only = ToolPermissions {
             browser: true,
             screen_view: false,
             cua: false,
+            terminal: false,
         };
         let mut m2 = ToolPermissions::default();
-        let denied = mount_tool_groups(&json!({ "groups": ["cua"] }), auth_browser_only, &mut m2);
+        let denied = mount_tool_groups(
+            &json!({ "groups": ["cua", "terminal"] }),
+            auth_browser_only,
+            &mut m2,
+        );
         assert_eq!(denied["ok"], false);
         assert!(!m2.cua);
+        assert!(!m2.terminal);
 
-        // Mounting all authorized groups exposes screen/cua and removes `tools_mount`
+        // Background reflection never exposes cua or terminal even if mounted
+        let bg_with_all = tool_definitions(true, true, auth_all, auth_all);
+        let bg_all_names = names(&bg_with_all);
+        assert!(!bg_all_names.contains(&"cua_click"));
+        assert!(!bg_all_names.contains(&"cua_terminal"));
+
+        // Mounting all authorized groups exposes screen/cua/terminal and removes `tools_mount`
         let full = tool_definitions(true, false, auth_all, auth_all);
         let f_names = names(&full);
         assert!(f_names.contains(&"pet_look_screen"));
         assert!(f_names.contains(&"cua_click"));
+        assert!(f_names.contains(&"cua_terminal"));
         assert!(!f_names.contains(&"tools_mount"));
+    }
+
+    #[tokio::test]
+    async fn run_terminal_command_executes_and_bounds_output() {
+        let res = run_terminal_command("echo aka_terminal_ok", None, 10).await;
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["timed_out"], false);
+        assert!(res["stdout"]
+            .as_str()
+            .unwrap_or("")
+            .contains("aka_terminal_ok"));
     }
 }

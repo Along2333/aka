@@ -1,5 +1,5 @@
-//! WebView2 cannot receive pointer movement while the transparent window passes clicks through.
-//! The renderer hit-tests the actual drawn silhouette and renews a short input lease.
+//! Transparent desktop window hit-test lease, drag velocity sampling, spatial zone snapshot,
+//! and cross-platform user activity (idle/return + active external foreground window) sensing.
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
@@ -11,20 +11,24 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{PhysicalPosition, WebviewWindow as Window};
+#[cfg(target_os = "windows")]
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
 
+#[cfg(target_os = "windows")]
 #[repr(C)]
 struct Point {
     x: i32,
     y: i32,
 }
 
+#[cfg(target_os = "windows")]
 #[repr(C)]
 struct LastInputInfo {
     cb_size: u32,
     dw_time: u32,
 }
 
+#[cfg(target_os = "windows")]
 #[link(name = "user32")]
 extern "system" {
     fn GetCursorPos(pt: *mut Point) -> i32;
@@ -36,6 +40,7 @@ extern "system" {
     fn GetWindowTextW(hwnd: *mut std::ffi::c_void, lp_string: *mut u16, n_max_count: i32) -> i32;
 }
 
+#[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
 extern "system" {
     fn GetTickCount() -> u32;
@@ -45,14 +50,19 @@ struct UserActivity {
     peak_idle_secs: u64,
     last_return: Option<(u64, Instant)>,
     last_external_window: Option<(String, Instant)>,
+    #[cfg(not(target_os = "windows"))]
+    cached_poll: Option<(u64, Option<String>, Instant)>,
 }
 
 static USER_ACTIVITY: Mutex<UserActivity> = Mutex::new(UserActivity {
     peak_idle_secs: 0,
     last_return: None,
     last_external_window: None,
+    #[cfg(not(target_os = "windows"))]
+    cached_poll: None,
 });
 
+#[cfg(target_os = "windows")]
 fn read_foreground_title() -> Option<String> {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -68,13 +78,69 @@ fn read_foreground_title() -> Option<String> {
         if copied <= 0 {
             return None;
         }
-        let title = String::from_utf16_lossy(&buf[..copied as usize]).trim().to_owned();
+        let title = String::from_utf16_lossy(&buf[..copied as usize])
+            .trim()
+            .to_owned();
         if title.is_empty() {
             None
         } else {
             Some(title.chars().take(120).collect())
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn read_foreground_title_uncached() -> Option<String> {
+    let out = std::process::Command::new("osascript")
+        .args([
+            "-e",
+            r#"tell application "System Events"
+                set fp to first application process whose frontmost is true
+                set appName to name of fp
+                try
+                    set winName to name of front window of fp
+                    if winName is not "" then return appName & " - " & winName
+                end try
+                return appName
+            end tell"#,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!s.is_empty()).then(|| s.chars().take(120).collect())
+}
+
+#[cfg(target_os = "linux")]
+fn read_foreground_title_uncached() -> Option<String> {
+    let out = std::process::Command::new("xdotool")
+        .args(["getactivewindow", "getwindowname"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!s.is_empty()).then(|| s.chars().take(120).collect())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_foreground_title() -> Option<String> {
+    if let Ok(st) = USER_ACTIVITY.lock() {
+        if let Some((_, ref title, at)) = st.cached_poll {
+            if at.elapsed() < Duration::from_secs(3) {
+                return title.clone();
+            }
+        }
+    }
+    let idle = user_idle_seconds_uncached();
+    let title = read_foreground_title_uncached();
+    if let Ok(mut st) = USER_ACTIVITY.lock() {
+        st.cached_poll = Some((idle, title.clone(), Instant::now()));
+    }
+    title
 }
 
 fn is_self_window_title(title: &str) -> bool {
@@ -85,7 +151,7 @@ fn is_self_window_title(title: &str) -> bool {
         || t.starts_with("Aka ")
 }
 
-/// Returns seconds since the user's last Windows mouse or keyboard input.
+#[cfg(target_os = "windows")]
 pub fn user_idle_seconds() -> u64 {
     let mut info = LastInputInfo {
         cb_size: std::mem::size_of::<LastInputInfo>() as u32,
@@ -97,6 +163,55 @@ pub fn user_idle_seconds() -> u64 {
     }
     let now = unsafe { GetTickCount() };
     (now.wrapping_sub(info.dw_time) / 1000) as u64
+}
+
+#[cfg(target_os = "macos")]
+fn user_idle_seconds_uncached() -> u64 {
+    let Ok(out) = std::process::Command::new("ioreg")
+        .args(["-c", "IOHIDSystem", "-d", "4"])
+        .output()
+    else {
+        return 0;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if let Some((_, rhs)) = line.split_once("\"HIDIdleTime\"") {
+            let digits: String = rhs.chars().filter(|c| c.is_ascii_digit()).collect();
+            if let Ok(ns) = digits.parse::<u64>() {
+                return ns / 1_000_000_000;
+            }
+        }
+    }
+    0
+}
+
+#[cfg(target_os = "linux")]
+fn user_idle_seconds_uncached() -> u64 {
+    let Ok(out) = std::process::Command::new("xprintidle").output() else {
+        return 0;
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<u64>()
+        .map(|ms| ms / 1000)
+        .unwrap_or(0)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn user_idle_seconds() -> u64 {
+    if let Ok(st) = USER_ACTIVITY.lock() {
+        if let Some((idle, _, at)) = st.cached_poll {
+            if at.elapsed() < Duration::from_secs(3) {
+                return idle;
+            }
+        }
+    }
+    let idle = user_idle_seconds_uncached();
+    let title = read_foreground_title_uncached();
+    if let Ok(mut st) = USER_ACTIVITY.lock() {
+        st.cached_poll = Some((idle, title, Instant::now()));
+    }
+    idle
 }
 
 /// Samples current mouse/keyboard idle time and tracks the active foreground window
@@ -166,6 +281,7 @@ pub fn user_activity_summary() -> String {
     }
 }
 
+#[cfg(target_os = "windows")]
 #[link(name = "dwmapi")]
 extern "system" {
     fn DwmSetWindowAttribute(
@@ -176,8 +292,9 @@ extern "system" {
     ) -> i32;
 }
 
-/// Enable crisp Windows 11 DWM rounded corners with no system white border line.
+/// Enable crisp Windows 11 DWM rounded corners with no system white border line (no-op on macOS/Linux).
 pub fn apply_rounded_window(win: &Window) {
+    #[cfg(target_os = "windows")]
     if let Ok(hwnd) = win.hwnd() {
         const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
         const DWMWCP_ROUND: u32 = 2;
@@ -198,6 +315,8 @@ pub fn apply_rounded_window(win: &Window) {
             );
         }
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = win;
 }
 
 static LEASE: Mutex<Option<Instant>> = Mutex::new(None);
@@ -380,16 +499,29 @@ pub fn pointer(
         return Err("scale".into());
     }
     let _ = sample_user_activity();
-    let handle = window.hwnd().map_err(|_| "window")?.0 as isize;
-    let mut p = Point { x: 0, y: 0 };
-    if unsafe { GetCursorPos(&mut p) } == 0 {
-        return Ok((-1., -1., false, 0., 0.));
-    }
-    let held = grab.is_some() && unsafe { GetAsyncKeyState(1) } < 0;
+
+    #[cfg(target_os = "windows")]
+    let (screen_x, screen_y, held) = {
+        let mut p = Point { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut p) } == 0 {
+            return Ok((-1., -1., false, 0., 0.));
+        }
+        let is_held = grab.is_some() && unsafe { GetAsyncKeyState(1) } < 0;
+        (p.x, p.y, is_held)
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let (screen_x, screen_y, held) = {
+        let Ok(cur) = window.cursor_position() else {
+            return Ok((-1., -1., false, 0., 0.));
+        };
+        (cur.x.round() as i32, cur.y.round() as i32, grab.is_some())
+    };
+
     let mut drag_vel = (0.0, 0.0);
     if let Some([x, y]) = grab.filter(|_| held) {
         let screen = window
-            .monitor_from_point(p.x as f64, p.y as f64)
+            .monitor_from_point(screen_x as f64, screen_y as f64)
             .ok()
             .flatten()
             .or_else(|| window.primary_monitor().ok().flatten());
@@ -402,8 +534,8 @@ pub fn pointer(
             let min_y = b.position.y - pad_top;
             let max_y = b.position.y + b.size.height as i32 - size.height as i32;
             let pos = PhysicalPosition::new(
-                constrain_range(p.x, (x * scale).round() as i32, min_x, max_x),
-                constrain_range(p.y, (y * scale).round() as i32, min_y, max_y),
+                constrain_range(screen_x, (x * scale).round() as i32, min_x, max_x),
+                constrain_range(screen_y, (y * scale).round() as i32, min_y, max_y),
             );
             if window.outer_position().ok() != Some(pos) {
                 window.set_position(pos).map_err(|_| "move")?;
@@ -411,9 +543,26 @@ pub fn pointer(
             drag_vel = push_drag_sample(pos.x, pos.y);
         }
     }
-    if unsafe { ScreenToClient(handle, &mut p) } == 0 {
-        return Err("cursor".into());
-    }
+
+    #[cfg(target_os = "windows")]
+    let (client_x, client_y) = {
+        let handle = window.hwnd().map_err(|_| "window")?.0 as isize;
+        let mut p = Point {
+            x: screen_x,
+            y: screen_y,
+        };
+        if unsafe { ScreenToClient(handle, &mut p) } == 0 {
+            return Err("cursor".into());
+        }
+        (p.x as f64, p.y as f64)
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let (client_x, client_y) = {
+        let pos = window.outer_position().map_err(|_| "pos")?;
+        ((screen_x - pos.x) as f64, (screen_y - pos.y) as f64)
+    };
+
     let mut lease = LEASE.lock().unwrap();
     if interactive != lease.is_some() {
         window
@@ -421,7 +570,13 @@ pub fn pointer(
             .map_err(|_| "input")?;
     }
     *lease = interactive.then(Instant::now);
-    Ok((p.x as f64 / scale, p.y as f64 / scale, held, drag_vel.0, drag_vel.1))
+    Ok((
+        client_x / scale,
+        client_y / scale,
+        held,
+        drag_vel.0,
+        drag_vel.1,
+    ))
 }
 
 pub fn attach(win: &Window) -> tauri::Result<()> {
@@ -442,6 +597,7 @@ pub fn attach(win: &Window) -> tauri::Result<()> {
             break;
         }
     });
+    #[cfg(target_os = "windows")]
     win.with_webview(|view| unsafe {
         let webview = view.controller().CoreWebView2().unwrap();
         let failures = std::cell::Cell::new(0);

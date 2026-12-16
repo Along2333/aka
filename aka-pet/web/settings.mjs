@@ -1,11 +1,17 @@
 import { learningLabels } from './learning-strings.mjs';
+import { listSeedPersonas } from './personas.mjs';
+import { SUPPORTED_LANGS, resolveLocale } from './strings.mjs';
+import { LANGUAGE_NATIVE_NAMES, startDomI18n, translateText } from './i18n.mjs';
 import { BUILTIN_STICKERS, getStickers, setStickers, renderStickerFragment } from './stickers.mjs';
 import { sanitizeSpeech } from './speech.mjs';
-const growthLabels = learningLabels(navigator.language);
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
+let uiLang = resolveLocale(navigator.language);
+let growthLabels = learningLabels(uiLang);
+let domI18n = null;
+const tr = text => translateText(uiLang, text);
 
 const paneTitles = {
   chat: '对话',
@@ -59,6 +65,71 @@ const actionGroups = [
 let currentPayload = null;
 let currentPersona = '';
 
+/* ---------- 界面语言与种子人格 ---------- */
+function buildLanguageOptions(rawLanguage) {
+  const select = $('#uiLanguageSelect');
+  if (!select) return;
+  const auto = document.createElement('option');
+  auto.value = 'auto';
+  auto.textContent = tr('自动（跟随系统）');
+  const options = [auto];
+  for (const code of SUPPORTED_LANGS) {
+    const opt = document.createElement('option');
+    opt.value = code;
+    opt.textContent = LANGUAGE_NATIVE_NAMES[code] || code;
+    options.push(opt);
+  }
+  select.replaceChildren(...options);
+  select.value = SUPPORTED_LANGS.includes(rawLanguage) ? rawLanguage : 'auto';
+  select.onchange = async () => {
+    try {
+      const payload = await invoke('update_settings', { patch: { uiLanguage: select.value } });
+      if (payload) renderState(payload);
+    } catch {}
+  };
+}
+
+function renderSeedPersonas() {
+  const box = $('#seedPersonaList');
+  if (!box) return;
+  const rows = listSeedPersonas(uiLang).map(seed => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const main = document.createElement('div');
+    main.className = 'row-main';
+    const title = document.createElement('div');
+    title.className = 'row-title';
+    title.textContent = seed.name;
+    const sub = document.createElement('div');
+    sub.className = 'row-sub';
+    sub.textContent = seed.summary;
+    main.append(title, sub);
+    const actions = document.createElement('div');
+    actions.className = 'row-actions';
+    const use = document.createElement('button');
+    use.type = 'button';
+    const active = currentPersona.trim() === seed.prompt.trim();
+    use.className = active ? 'btn btn--prominent' : 'btn btn--tinted';
+    use.textContent = tr(active ? '使用中' : '使用此人格');
+    use.disabled = active;
+    use.onclick = () => {
+      openSheet({
+        title: tr('切换为这套种子人格？'),
+        desc: tr(`将把当前资料的 workspace/CONSTITUTION.md 替换为「${seed.name}」。保存后立即生效。`),
+        confirmText: tr('确认切换'),
+        onConfirm: async () => {
+          await invoke('save_persona', { text: seed.prompt });
+          await loadOverview();
+        },
+      });
+    };
+    actions.append(use);
+    row.append(main, actions);
+    return row;
+  });
+  box.replaceChildren(...rows);
+}
+
 /* ---------- 窗口拖动与关闭 ---------- */
 document.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
@@ -82,7 +153,9 @@ function renderActions(filter = '') {
   const root = $('#actionsContainer');
   root.innerHTML = '';
   for (const group of actionGroups) {
-    const matched = group.items.filter(([zh, id]) => !q || zh.includes(q) || id.includes(q));
+    const matched = group.items.filter(([zh, id]) =>
+      !q || zh.includes(q) || translateText(uiLang, zh).toLowerCase().includes(q) || id.includes(q)
+    );
     if (matched.length === 0) continue;
     const label = document.createElement('p');
     label.className = 'section-label';
@@ -131,6 +204,15 @@ $$('.sidebar-item').forEach(btn => {
 function renderState(payload) {
   currentPayload = payload;
   const s = payload.settings;
+  const rawLanguage = typeof s.uiLanguage === 'string' ? s.uiLanguage : 'auto';
+  if (domI18n && rawLanguage !== domI18n.raw) {
+    domI18n.setLanguage(rawLanguage);
+    uiLang = domI18n.locale;
+    growthLabels = learningLabels(uiLang);
+    renderActions($('#actionSearch').value);
+    if (!$('#pane-plans').hidden) loadOverview();
+  }
+  buildLanguageOptions(rawLanguage);
   $('#sleepSwitch').setAttribute('aria-checked', String(Boolean(payload.sleeping)));
 
   const figMode = s.figureMode || 'fox';
@@ -160,6 +242,7 @@ function renderState(payload) {
   if ($('#browserSwitch')) $('#browserSwitch').setAttribute('aria-checked', String(Boolean(s.allowBrowser)));
   if ($('#screenViewSwitch')) $('#screenViewSwitch').setAttribute('aria-checked', String(Boolean(s.allowScreenView)));
   if ($('#cuaSwitch')) $('#cuaSwitch').setAttribute('aria-checked', String(Boolean(s.allowCua)));
+  if ($('#terminalSwitch')) $('#terminalSwitch').setAttribute('aria-checked', String(Boolean(s.allowTerminal)));
 
   $('#profileInput').value = payload.profile || s.profile || '';
   $('#urlInput').value = payload.url || s.modelUrl || '';
@@ -422,6 +505,7 @@ for (const [id, key] of [
   ['#browserSwitch', 'allowBrowser'],
   ['#screenViewSwitch', 'allowScreenView'],
   ['#cuaSwitch', 'allowCua'],
+  ['#terminalSwitch', 'allowTerminal'],
 ]) {
   const el = $(id);
   if (!el) continue;
@@ -593,7 +677,7 @@ async function loadMemories(query = '') {
       row.className = 'row';
       row.innerHTML = '<div class="row-main"><div class="row-title"></div><div class="row-sub"></div></div>';
       row.querySelector('.row-title').textContent = `${n.path ?? 'note'}${n.line ? '#' + n.line : ''}`;
-      const info = [n.date || '无日期', n.dateBasis || n.kind || 'note'].filter(Boolean);
+      const info = [n.date || tr('无日期'), n.dateBasis || n.kind || 'note'].filter(Boolean);
       row.querySelector('.row-sub').textContent = info.join(' · ');
       return row;
     }));
@@ -649,6 +733,7 @@ async function loadOverview() {
       return row;
     }));
     currentPersona = data.persona || '';
+    renderSeedPersonas();
     $('#personaStat').textContent = `已加载 · ${currentPersona.length.toLocaleString()} / 4,096 字符`;
     $('#profileHeader').textContent = `本地资料 · ${data.profile || 'default'}`;
     $('#statDocs').textContent = String(data.documents ?? 0);
@@ -788,7 +873,7 @@ function appendChatBubble(role, text, pending = false) {
   row.className = `chat-row ${role === 'user' ? 'is-user' : 'is-bot'}`;
   const who = document.createElement('div');
   who.className = 'chat-who';
-  who.textContent = role === 'user' ? '你' : '桌宠';
+  who.textContent = role === 'user' ? tr('你') : tr('桌宠');
   const msg = document.createElement('div');
   msg.className = 'chat-msg';
   msg.replaceChildren(renderStickerFragment(text));
@@ -810,7 +895,7 @@ async function loadChatHistory() {
     const turns = Array.isArray(res?.turns) ? res.turns : [];
     log.innerHTML = '';
     if (!turns.length) {
-      log.innerHTML = '<div class="chat-empty">还没有历史对话，在下方输入一句和桌宠打个招呼吧。</div>';
+      log.innerHTML = `<div class="chat-empty">${tr('还没有历史对话，在下方输入一句和桌宠打个招呼吧。')}</div>`;
       return;
     }
     for (const turn of turns) {
@@ -821,7 +906,7 @@ async function loadChatHistory() {
     }
     log.scrollTop = log.scrollHeight;
   } catch {
-    log.innerHTML = '<div class="chat-empty">无法读取历史对话，请确认模型已连接。</div>';
+    log.innerHTML = `<div class="chat-empty">${tr('无法读取历史对话，请确认模型已连接。')}</div>`;
   }
 }
 
@@ -937,7 +1022,7 @@ $('#chatForm').onsubmit = async e => {
     if (act) {
       appendChatBubble('user', text);
       await invoke('pet_command', { kind: 'act', value: act }).catch(() => {});
-      appendChatBubble('bot', `已触发动作：${act}`);
+      appendChatBubble('bot', tr(`已触发动作：${act}`));
     }
     return;
   }
@@ -949,7 +1034,7 @@ $('#chatForm').onsubmit = async e => {
   btn.disabled = true;
   input.disabled = true;
   appendChatBubble('user', text);
-  const waitingRow = appendChatBubble('bot', '正在思考…', true);
+  const waitingRow = appendChatBubble('bot', tr('正在思考…'), true);
   invoke('pet_command', { kind: 'thinking', value: 'start' }).catch(() => {});
   try {
     const reply = await invoke('chat', { text });
@@ -959,7 +1044,7 @@ $('#chatForm').onsubmit = async e => {
     await invoke('pet_command', { kind: 'say', value: reply }).catch(() => {});
   } catch (err) {
     if (waitingRow) waitingRow.remove();
-    appendChatBubble('bot', `发送失败：${err}`);
+    appendChatBubble('bot', tr(`发送失败：${err}`));
     if (!input.value) {
       input.value = text;
       resizeChatInput();
@@ -1132,6 +1217,9 @@ if ($('#consolidateFrontierBtn')) {
 
 /* ---------- 初始化与事件同步 ---------- */
 const initial = await invoke('get_settings');
+domI18n = startDomI18n(initial.settings?.uiLanguage || 'auto');
+uiLang = domI18n.locale;
+growthLabels = learningLabels(uiLang);
 renderState(initial);
 switchPane(initial.settings?.lastPane || 'pet', false);
 

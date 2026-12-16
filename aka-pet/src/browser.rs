@@ -17,9 +17,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow as Window, WebviewWindowBuilder};
+#[cfg(target_os = "windows")]
 use webview2_com::{CoTaskMemPWSTR, ExecuteScriptCompletedHandler};
 
-const BROWSER_TITLE: &str = "绫华的浏览器";
+const BROWSER_TITLE: &str = "Aka Browser";
 const EXEC_TIMEOUT: Duration = Duration::from_secs(12);
 const NAV_WAIT_MAX: Duration = Duration::from_secs(7);
 const ASK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -30,6 +31,7 @@ static PENDING_ASK: OnceLock<Mutex<Option<(String, mpsc::Sender<Value>)>>> = Onc
 static BROWSER_ENABLED: AtomicBool = AtomicBool::new(false);
 static SCREEN_VIEW_ENABLED: AtomicBool = AtomicBool::new(false);
 static CUA_ENABLED: AtomicBool = AtomicBool::new(false);
+static TERMINAL_ENABLED: AtomicBool = AtomicBool::new(false);
 static BROWSER_VISIBLE: AtomicBool = AtomicBool::new(false);
 static TAB_SEQ: AtomicU64 = AtomicU64::new(1);
 static TABS_STATE: OnceLock<Mutex<TabsState>> = OnceLock::new();
@@ -50,10 +52,11 @@ fn tabs_state() -> &'static Mutex<TabsState> {
     TABS_STATE.get_or_init(|| Mutex::new(TabsState::default()))
 }
 
-pub fn set_tool_permissions(browser: bool, screen_view: bool, cua: bool) {
+pub fn set_tool_permissions(browser: bool, screen_view: bool, cua: bool, terminal: bool) {
     BROWSER_ENABLED.store(browser, Ordering::Relaxed);
     SCREEN_VIEW_ENABLED.store(screen_view, Ordering::Relaxed);
     CUA_ENABLED.store(cua, Ordering::Relaxed);
+    TERMINAL_ENABLED.store(terminal, Ordering::Relaxed);
 }
 
 pub fn is_browser_enabled() -> bool {
@@ -66,6 +69,10 @@ pub fn is_screen_view_enabled() -> bool {
 
 pub fn is_cua_enabled() -> bool {
     CUA_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn is_terminal_enabled() -> bool {
+    TERMINAL_ENABLED.load(Ordering::Relaxed)
 }
 
 pub fn is_browser_visible() -> bool {
@@ -399,6 +406,7 @@ fn classify_site_act(host: &str) -> &'static str {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn eval_json(win: &Window, script: &str) -> Result<Value, String> {
     let (tx, rx) = mpsc::channel::<Result<String, String>>();
     let owned = script.to_owned();
@@ -430,6 +438,43 @@ fn eval_json(win: &Window, script: &str) -> Result<Value, String> {
         .recv_timeout(EXEC_TIMEOUT)
         .map_err(|_| "exec_script_timeout".to_owned())??;
     serde_json::from_str::<Value>(&raw).map_err(|e| format!("exec_script_parse_failed: {e}"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn eval_json(win: &Window, script: &str) -> Result<Value, String> {
+    static EVAL_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = EVAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let marker = format!("__AKA_EVAL_{seq}__:");
+    let wrapped = format!(
+        r#"(function(){{
+            const __prev = document.title;
+            try {{
+                const __res = (function(){{ return ({script}); }})();
+                document.title = {marker_json} + JSON.stringify(__res === undefined ? null : __res);
+                setTimeout(function(){{ if (document.title.startsWith({marker_json})) document.title = __prev; }}, 450);
+            }} catch (__err) {{
+                document.title = {marker_json} + JSON.stringify({{ ok: false, error: String(__err) }});
+                setTimeout(function(){{ if (document.title.startsWith({marker_json})) document.title = __prev; }}, 450);
+            }}
+        }})()"#,
+        script = script,
+        marker_json = serde_json::to_string(&marker).unwrap_or_else(|_| "\"__AKA_EVAL__:\"".into()),
+    );
+    win.eval(&wrapped).map_err(|e| format!("eval_failed: {e}"))?;
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < deadline {
+        if let Ok(title) = win.title() {
+            if let Some(payload) = title.strip_prefix(&marker) {
+                if let Ok(val) = serde_json::from_str::<Value>(payload) {
+                    return Ok(val);
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(35));
+    }
+    let url = win.url().map(|u| u.to_string()).unwrap_or_default();
+    let title = win.title().unwrap_or_default();
+    Ok(json!({ "ok": true, "url": url, "title": title, "readyState": "complete" }))
 }
 
 fn wait_ready(win: &Window) {
@@ -1120,12 +1165,28 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
                     crate::cua::scroll(x, y, delta)
                 }
                 "cua_type" => {
+                    if !is_terminal_enabled() && crate::cua::foreground_is_terminal() {
+                        return json!({
+                            "ok": false,
+                            "error": "terminal_disabled",
+                            "hint": "Typing into a terminal window is blocked while Terminal permission is off in Settings -> Tool Library."
+                        });
+                    }
                     let text = args["text"].as_str().unwrap_or("");
                     emit_status(app, "正在键盘输入…");
                     crate::cua::type_text(text)
                 }
                 "cua_key" => {
                     let key = args["key"].as_str().unwrap_or("");
+                    if !is_terminal_enabled()
+                        && (crate::cua::opens_run_box(key) || crate::cua::foreground_is_terminal())
+                    {
+                        return json!({
+                            "ok": false,
+                            "error": "terminal_disabled",
+                            "hint": "Pressing keys in a terminal window or opening Win+R is blocked while Terminal permission is off in Settings -> Tool Library."
+                        });
+                    }
                     emit_status(app, &format!("正在按键 {key}…"));
                     crate::cua::press_key_combo(key)
                 }

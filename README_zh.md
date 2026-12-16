@@ -1,8 +1,8 @@
-# Aka · Windows 独立 AI 桌宠
+# Aka · 独立 AI 桌面伴侣
 
 [English](README.md)
 
-**Aka** 是一个运行在 Windows 任务栏上的轻量独立桌面伴侣（Rust + Tauri + SQLite），内置原创默认形象**赤狐 Aka（阿卡）**。解压到任意可写目录双击 `Aka.exe` 即可离线运行桌宠互动与配置面板；接入任意 OpenAI 兼容模型后，开启对话、记忆、工具能力与 **UECA Frontier** 长期成长与自主反思。
+**Aka** 是一个轻量的独立桌面伴侣（Rust + Tauri + SQLite），内置原创默认形象**赤狐 Aka（阿卡）**。当前提供 Windows x64 构建，源码同时包含 macOS / Linux 的屏幕采集、桌面感知与 CUA 适配。解压到任意可写目录双击 `Aka.exe` 即可离线运行桌宠互动与配置面板；接入任意 OpenAI 兼容模型后，开启对话、记忆、工具能力与 **UECA Frontier** 长期成长与自主反思。
 
 ## 核心能力
 
@@ -15,8 +15,12 @@
   - 自动分段气泡回复、思考期间仅在头顶飘出思考泡（不弹回复框）、发送后自动收起紧凑多行输入框；
   - 内置 24 个聊天表情，支持在 `local-data/stickers/` 放入自定义 PNG/WebP/GIF 表情并热加载；
   - 支持图片粘贴（`Ctrl+V`）多模态识别、语音输入与选项卡片（`pet_ask`）。
+- **11 种语言界面与预设人格**：
+  - 支持简体中文、繁體中文、English、日本語、한국어、Français、Deutsch、Español (Latinoamérica)、Português (Brasil)、Italiano、Русский，默认跟随系统，也可在「桌宠与外观 → 界面语言」切换；
+  - 内置 Aka（赤狐）、Winter（冬栖）与 Whale（小鲸）三套多语言种子人格，可在「人格与数据」中一键应用并继续编辑。
 - **默认关闭、按需授权的工具库**：
-  - 在配置面板「工具库」中独立开关 **内置可收起浏览器（WebView2 多标签）**、**屏幕视觉感知** 与 **桌面键鼠操作（CUA）**；三项默认关闭，未开启时不会向模型暴露对应工具。
+  - 在配置面板「工具库」中独立开关 **内置可收起浏览器（WebView2 多标签）**、**屏幕视觉感知**、**桌面键鼠操作（CUA）** 与 **受控终端执行（Terminal）**；四项默认关闭，未开启时不会向模型暴露对应工具；
+  - 受控终端 `cua_terminal` 只执行非交互命令，带 1–30 秒超时与输出限长；未开启时同时拦截 CUA 向终端窗口或 Win+R 运行框输入。
 - **自定义形象与人格**：
   - 支持导入自定义透明 PNG / WebP / GIF 图片，或导入兼容格式的 Live2D 模型包，随时可一键切回赤狐 Aka；
   - 支持多档案隔离与独立人格编辑。
@@ -57,7 +61,7 @@ Start-Process ./target/portable/Aka.exe
 ## 配置与扩展
 
 1. **连接模型**：点击角色旁齿轮进入 **模型与连接**，填写完整的 Chat Completions 地址（例如 `https://api.example.com/v1/chat/completions`）、模型 ID 与 API Key，点击「保存并连接」。明文 HTTP 仅允许回环地址（`127.0.0.1` / `localhost`）。也可运行 `Start-Aka.ps1` 仅在本次会话临时注入凭据。
-2. **自定义人格**：默认自带赤狐 Aka 人设并自动启用 UECA Frontier；连接后可在 **人格与数据 → 编辑人格** 中为当前档案编写专属人格。
+2. **自定义人格**：默认自带赤狐 Aka 人设并自动启用 UECA Frontier；连接后可在 **人格与数据** 中选择三套种子人格之一，或点「编辑人格」为当前档案编写专属人格。
 3. **自定义形象**：在 **桌宠与外观 → 角色形象** 中导入 PNG / WebP / GIF / JPEG，或导入包含 `.model3.json`、`.rig.json`、`.rig.bin` 与图集（PNG/WebP）的 Live2D 目录（普通 Cubism `.moc3` 无法直接加载）。
 4. **自定义表情包**：将 `.png` / `.webp` / `.gif` 放入可执行文件旁的 `local-data/stickers/`，文件名即表情触发词（如 `摸头.png` → `[摸头]`）。
 

@@ -44,10 +44,13 @@ export async function replay(documents, questions) {
       await core.call({ op: 'chat', session, text });
       const messages = requests.at(-1);
       const user = text.replace(/^\[空间与体感感知: .*\]\n/, '');
-      assert.ok(messages?.some(m => m.role === 'user' && m.content === user), 'missing user input');
-      if (text !== user) assert.ok(messages.some(m => m.name === 'desktop_event'));
-      const data = messages.find(m => m.name === 'memory_context');
-      results.push({ memories: [...memories, ...notes], context: data ? JSON.parse(data.content) : {}, requests: requests.length });
+      const lastUser = [...messages].reverse().find(m => m.role === 'user');
+      const content = typeof lastUser?.content === 'string' ? lastUser.content : '';
+      assert.ok(content === user || content.endsWith('\n' + user), 'missing user input');
+      if (text !== user) assert.ok(content.startsWith('<desktop_observation>'));
+      const system = messages.find(m => m.role === 'system')?.content || '';
+      const data = /<memory_context>\n([\s\S]*?)\n<\/memory_context>/.exec(system);
+      results.push({ memories: [...memories, ...notes], context: data ? JSON.parse(data[1]) : {}, requests: requests.length });
       requests.length = 0;
     }
     return results;

@@ -3,6 +3,7 @@ use std::{fs, path::Path};
 
 #[derive(Clone, Debug)]
 pub struct Settings {
+    pub ui_language: String,
     pub figure_mode: String,
     pub roam_mode: String,
     pub dock_mode: String,
@@ -15,6 +16,7 @@ pub struct Settings {
     pub allow_browser: bool,
     pub allow_screen_view: bool,
     pub allow_cua: bool,
+    pub allow_terminal: bool,
     pub window_pos: Option<[i32; 2]>,
     pub model_url: String,
     pub model_name: String,
@@ -31,6 +33,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            ui_language: "auto".into(),
             figure_mode: "fox".into(),
             roam_mode: "calm".into(),
             dock_mode: "hover".into(),
@@ -43,6 +46,7 @@ impl Default for Settings {
             allow_browser: false,
             allow_screen_view: false,
             allow_cua: false,
+            allow_terminal: false,
             window_pos: None,
             model_url: String::new(),
             model_name: String::new(),
@@ -113,6 +117,25 @@ impl Settings {
     }
 
     pub fn apply_patch(&mut self, v: &Value) {
+        if let Some(lang) = v["uiLanguage"].as_str() {
+            if matches!(
+                lang,
+                "auto"
+                    | "zh"
+                    | "zh-Hant"
+                    | "en"
+                    | "ja"
+                    | "ko"
+                    | "fr"
+                    | "de"
+                    | "es-419"
+                    | "pt-BR"
+                    | "it"
+                    | "ru"
+            ) {
+                self.ui_language = lang.to_owned();
+            }
+        }
         if let Some(fig) = v["figureMode"].as_str() {
             let valid_custom = fig
                 .strip_prefix("custom:")
@@ -160,6 +183,9 @@ impl Settings {
         if let Some(cua) = v["allowCua"].as_bool() {
             self.allow_cua = cua;
         }
+        if let Some(term) = v["allowTerminal"].as_bool() {
+            self.allow_terminal = term;
+        }
         if let Some(pane) = v["lastPane"].as_str() {
             if matches!(
                 pane,
@@ -176,6 +202,7 @@ impl Settings {
             fs::create_dir_all(parent).map_err(|_| "io_dir")?;
         }
         let body = json!({
+            "uiLanguage": self.ui_language,
             "figureMode": self.figure_mode,
             "roamMode": self.roam_mode,
             "dockMode": self.dock_mode,
@@ -188,6 +215,7 @@ impl Settings {
             "allowBrowser": self.allow_browser,
             "allowScreenView": self.allow_screen_view,
             "allowCua": self.allow_cua,
+            "allowTerminal": self.allow_terminal,
             "windowPos": self.window_pos,
             "modelUrl": self.model_url,
             "modelName": self.model_name,
@@ -206,6 +234,7 @@ impl Settings {
 
     pub fn to_public_json(&self) -> Value {
         json!({
+            "uiLanguage": self.ui_language,
             "figureMode": self.figure_mode,
             "roamMode": self.roam_mode,
             "dockMode": self.dock_mode,
@@ -218,6 +247,7 @@ impl Settings {
             "allowBrowser": self.allow_browser,
             "allowScreenView": self.allow_screen_view,
             "allowCua": self.allow_cua,
+            "allowTerminal": self.allow_terminal,
             "modelUrl": self.model_url,
             "modelName": self.model_name,
             "visionUrl": self.vision_url,
@@ -428,6 +458,7 @@ mod tests {
         assert!(resolve_profile("a/b", "https://a.example/v1", hash).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn dpapi_roundtrip_works() {
         let secret = "sample";
@@ -453,5 +484,20 @@ mod tests {
         assert_eq!(s.roam_mode, "free");
         s.apply_patch(&json!({"figureMode":"custom:../evil"}));
         assert_eq!(s.figure_mode, "custom:my_pet_1");
+    }
+
+    #[test]
+    fn terminal_permission_and_language_are_persisted_and_validated() {
+        let mut s = Settings::default();
+        assert!(!s.allow_terminal);
+        assert_eq!(s.ui_language, "auto");
+        s.apply_patch(&json!({"allowTerminal": true, "uiLanguage": "ja"}));
+        assert!(s.allow_terminal);
+        assert_eq!(s.ui_language, "ja");
+        assert_eq!(s.to_public_json()["allowTerminal"], json!(true));
+        assert_eq!(s.to_public_json()["uiLanguage"], json!("ja"));
+        s.apply_patch(&json!({"allowTerminal": false, "uiLanguage": "xx-invalid"}));
+        assert!(!s.allow_terminal);
+        assert_eq!(s.ui_language, "ja");
     }
 }

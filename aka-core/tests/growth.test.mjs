@@ -9,6 +9,12 @@ import { openCore } from '../hosts/electron.cjs';
 const exe = resolve(process.env.CARGO_TARGET_DIR || join(import.meta.dirname, '..', 'target'),
   'debug', process.platform === 'win32' ? 'aka-core.exe' : 'aka-core');
 
+const contextOf = messages => {
+  const system = messages.find(m => m.role === 'system')?.content || '';
+  const match = /<memory_context>\n([\s\S]*?)\n<\/memory_context>/.exec(system);
+  return match ? JSON.parse(match[1]) : {};
+};
+
 function makeEvent(id, stamp, summary, extraSource = {}) {
   return {
     key: 'workspace/ueca/events/' + id + '.json',
@@ -32,8 +38,7 @@ test('a learning candidate needs independent evidence and loses support after wi
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const messages = JSON.parse(Buffer.concat(chunks)).messages;
-    const ctx = messages.find(m => m.name === 'memory_context');
-    contexts.push(ctx ? JSON.parse(ctx.content) : {});
+    contexts.push(contextOf(messages));
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: JSON.stringify(decision) }, finish_reason: 'stop' }] }));
   });
@@ -195,7 +200,7 @@ test('A10 experience shapes judgment, correction/withdrawal clears traits and co
   nextContent = '好的，我按你喜欢的对照表方式把两个方案并排理清了。';
   const firstChat = await core.call({ op: 'chat', session: 'desktop', text: '帮我比较一下方案A和方案B' });
   assert.equal(firstChat.reply, nextContent);
-  const firstCtx = JSON.parse(capturedRequests.at(-1).find(m => m.name === 'memory_context').content);
+  const firstCtx = contextOf(capturedRequests.at(-1));
   assert.equal(firstCtx.persona, '用户设定的核心人格：温和克制。');
   assert.equal(firstCtx.orientation, '保持诚实，不编造外部执行结果。');
   assert.equal(firstCtx.traits, '讨论方案时主动用结构化对照表梳理利弊');
@@ -221,14 +226,14 @@ test('A10 experience shapes judgment, correction/withdrawal clears traits and co
   nextContent = '明白，我直接给你结论。';
   await core.call({ op: 'chat', session: 'desktop', text: '以后讨论选项时怎么汇报比较好？' });
   const afterMessages = capturedRequests.at(-1);
-  const afterCtx = JSON.parse(afterMessages.find(m => m.name === 'memory_context').content);
+  const afterCtx = contextOf(afterMessages);
   assert.equal(afterCtx.traits, '', 'invalidated trait must be cleared from model request');
   assert.ok(
     !afterCtx.growth.items.some(i => i.text.includes('对照表') || i.text.includes('手冲浅烘咖啡')),
     'invalidated learning and interest must not appear in growth.items',
   );
   // Also verify the old reply turn that relied on the invalidated trait/learning is filtered from history!
-  const nonContextMessages = afterMessages.filter(m => m.name !== 'memory_context');
+  const nonContextMessages = afterMessages.filter(m => m.role !== 'system');
   assert.ok(
     !JSON.stringify(nonContextMessages).includes('按你喜欢的对照表方式'),
     'old reply turn citing invalidated trait/learning evidence must not leak into new model request',
