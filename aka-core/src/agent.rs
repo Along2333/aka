@@ -104,11 +104,70 @@ pub fn enabled() -> bool {
             .is_some_and(|v| !v.trim().is_empty())
 }
 
+pub fn mount_tool_groups(
+    args: &Value,
+    authorized: ToolPermissions,
+    mounted: &mut ToolPermissions,
+) -> Value {
+    let requested: Vec<&str> = args["groups"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut newly_mounted = Vec::new();
+    let mut denied: Vec<String> = Vec::new();
+    for g in requested {
+        let lower = g.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "browser" => {
+                if authorized.browser {
+                    mounted.browser = true;
+                    newly_mounted.push("browser");
+                } else {
+                    denied.push("browser".into());
+                }
+            }
+            "screen" => {
+                if authorized.screen_view {
+                    mounted.screen_view = true;
+                    newly_mounted.push("screen");
+                } else {
+                    denied.push("screen".into());
+                }
+            }
+            "cua" => {
+                if authorized.cua {
+                    mounted.cua = true;
+                    newly_mounted.push("cua");
+                } else {
+                    denied.push("cua".into());
+                }
+            }
+            _ => denied.push(lower),
+        }
+    }
+    json!({
+        "ok": !newly_mounted.is_empty(),
+        "mounted": newly_mounted,
+        "denied": denied,
+        "hint": if newly_mounted.is_empty() {
+            "No requested tool group is authorized in Settings -> Tool Library."
+        } else {
+            "Requested tool group(s) are now active in this turn; call them directly."
+        }
+    })
+}
+
 pub fn tool_definitions(
     has_bridge: bool,
     is_background: bool,
-    perms: ToolPermissions,
+    authorized: ToolPermissions,
+    mounted: ToolPermissions,
 ) -> Vec<Value> {
+    let perms = ToolPermissions {
+        browser: authorized.browser && mounted.browser,
+        screen_view: authorized.screen_view && mounted.screen_view,
+        cua: authorized.cua && mounted.cua,
+    };
     let mut tools = vec![
         json!({
             "type": "function",
@@ -421,6 +480,37 @@ pub fn tool_definitions(
         }));
     }
 
+    let mut unmounted: Vec<&str> = Vec::new();
+    if authorized.browser && !perms.browser {
+        unmounted.push("browser");
+    }
+    if has_bridge && authorized.screen_view && !perms.screen_view {
+        unmounted.push("screen");
+    }
+    if has_bridge && authorized.cua && !perms.cua {
+        unmounted.push("cua");
+    }
+    if !unmounted.is_empty() {
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "tools_mount",
+                "description": "Load authorized external tool groups on demand for this turn only when needed: 'browser' (web browsing/fetch), 'screen' (camera screenshot & window capture), 'cua' (desktop mouse/keyboard control). Keeps casual chat lightweight.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "groups": {
+                            "type": "array",
+                            "items": { "type": "string", "enum": unmounted },
+                            "minItems": 1
+                        }
+                    },
+                    "required": ["groups"]
+                }
+            }
+        }));
+    }
+
     if perms.browser {
         tools.push(json!({
             "type": "function",
@@ -607,11 +697,27 @@ pub fn tool_definitions(
                 "type": "function",
                 "function": {
                     "name": "pet_look_screen",
-                    "description": "Capture a screenshot of the user's current primary desktop screen so you can see what they are looking at or help with what is on screen. Only call when the user asks you to look at their screen or it is directly relevant.",
+                    "description": "Take a photo of the user's primary desktop screen to see what they are looking at or locate on-screen elements. Pass an optional focus query for precise recognition or click coordinates.",
                     "parameters": {
                         "type": "object",
-                        "properties": {},
-                        "additionalProperties": false
+                        "properties": {
+                            "focus": { "type": "string", "description": "Optional: what to inspect or which UI element's clickable screen (x, y) coordinates to locate." }
+                        }
+                    }
+                }
+            }),
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "pet_capture_window",
+                    "description": "Use the camera tool to capture a specific desktop window by title substring (or the current foreground window if title is omitted). Returns the window's exact screen rect and visual analysis with clickable screen (x, y) coordinates for CUA.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "title": { "type": "string", "description": "Optional title substring of the target window (call cua_windows first if unsure). Omit for current foreground window." },
+                            "bring_front": { "type": "boolean", "description": "Bring the target window to the front before capturing (default true)." },
+                            "focus": { "type": "string", "description": "Optional: what to read or which button/element's exact desktop (x, y) coordinates to locate for clicking." }
+                        }
                     }
                 }
             }),
@@ -619,14 +725,15 @@ pub fn tool_definitions(
                 "type": "function",
                 "function": {
                     "name": "cua_zoom",
-                    "description": "Capture a zoomed-in screenshot of a specific screen rectangle (x, y, width, height in screen pixels) to read small text or buttons clearly.",
+                    "description": "Capture a zoomed-in screenshot of a specific screen rectangle (x, y, width, height in screen pixels) to read small text or locate exact button coordinates.",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "x": { "type": "integer" },
                             "y": { "type": "integer" },
                             "width": { "type": "integer" },
-                            "height": { "type": "integer" }
+                            "height": { "type": "integer" },
+                            "focus": { "type": "string", "description": "Optional: what to read or locate inside this zoomed region." }
                         },
                         "required": ["x", "y", "width", "height"]
                     }
@@ -962,6 +1069,25 @@ pub async fn execute_tool(
     alarms: &mut AlarmStore,
     context: &mut Context,
 ) -> (String, Option<String>) {
+    if let Some(b) = bridge {
+        let notify = match name {
+            "memory_remember"
+            | "memory_plan"
+            | "lesson_record"
+            | "lesson_revise"
+            | "boundary_set"
+            | "self_model_update"
+            | "project_update"
+            | "curiosity_seed" => Some(("记笔记中…", "jot-note")),
+            "memory_search" => Some(("翻找记忆中…", "ponder")),
+            _ => None,
+        };
+        if let Some((status, act)) = notify {
+            let _ = b
+                .call("pet_notify", &json!({ "status": status, "act": act }))
+                .await;
+        }
+    }
     let result = match name {
         "get_time" => match store.local_time(chrono::Utc::now()) {
             Ok(lt) => json!({
@@ -1381,7 +1507,7 @@ pub async fn execute_tool(
             },
             None => json!({ "ok": false, "error": "pet_bridge_unavailable" }),
         },
-        "pet_look_screen" | "cua_zoom" | "cua_windows" => {
+        "pet_look_screen" | "pet_capture_window" | "cua_zoom" | "cua_windows" => {
             if !perms.screen_view {
                 json!({ "ok": false, "error": "screen_view_disabled" })
             } else {
@@ -1470,7 +1596,8 @@ mod tests {
 
     #[test]
     fn tool_definitions_gate_external_tools_by_permissions() {
-        let base = tool_definitions(true, false, ToolPermissions::default());
+        let none = ToolPermissions::default();
+        let base = tool_definitions(true, false, none, none);
         fn names(list: &[Value]) -> Vec<&str> {
             list.iter()
                 .filter_map(|t| t["function"]["name"].as_str())
@@ -1483,13 +1610,14 @@ mod tests {
         assert!(base_names.contains(&"self_model_update"));
         assert!(base_names.contains(&"lesson_revise"));
         assert!(base_names.contains(&"project_update"));
+        assert!(!base_names.contains(&"tools_mount"));
         assert!(!base_names.contains(&"browser_open"));
         assert!(!base_names.contains(&"web_fetch"));
         assert!(!base_names.contains(&"pet_look_screen"));
         assert!(!base_names.contains(&"cua_click"));
 
         // Background reflection with all external tools off still has full inner-life tools, no pet_ask, no CUA
-        let bg_toolfree = tool_definitions(true, true, ToolPermissions::default());
+        let bg_toolfree = tool_definitions(true, true, none, none);
         let bg_names = names(&bg_toolfree);
         assert!(bg_names.contains(&"self_model_update"));
         assert!(bg_names.contains(&"project_update"));
@@ -1497,32 +1625,47 @@ mod tests {
         assert!(!bg_names.contains(&"pet_ask"));
         assert!(!bg_names.contains(&"cua_click"));
 
-        let browser_only = tool_definitions(
-            true,
-            false,
-            ToolPermissions {
-                browser: true,
-                screen_view: false,
-                cua: false,
-            },
-        );
-        let b_names = names(&browser_only);
+        // Authorized external tools stay unmounted during casual chat; only `tools_mount` is exposed
+        let auth_all = ToolPermissions {
+            browser: true,
+            screen_view: true,
+            cua: true,
+        };
+        let casual = tool_definitions(true, false, auth_all, none);
+        let c_names = names(&casual);
+        assert!(c_names.contains(&"tools_mount"));
+        assert!(!c_names.contains(&"browser_open"));
+        assert!(!c_names.contains(&"pet_look_screen"));
+        assert!(!c_names.contains(&"cua_click"));
+
+        // Mounting only `browser` exposes browser tools while keeping screen/cua unmounted
+        let mut mounted = ToolPermissions::default();
+        let res = mount_tool_groups(&json!({ "groups": ["browser"] }), auth_all, &mut mounted);
+        assert_eq!(res["ok"], true);
+        let b_tools = tool_definitions(true, false, auth_all, mounted);
+        let b_names = names(&b_tools);
         assert!(b_names.contains(&"browser_open"));
         assert!(b_names.contains(&"web_fetch"));
+        assert!(b_names.contains(&"tools_mount"));
         assert!(!b_names.contains(&"pet_look_screen"));
         assert!(!b_names.contains(&"cua_click"));
 
-        let full = tool_definitions(
-            true,
-            false,
-            ToolPermissions {
-                browser: true,
-                screen_view: true,
-                cua: true,
-            },
-        );
+        // Attempting to mount unauthorized CUA is denied
+        let auth_browser_only = ToolPermissions {
+            browser: true,
+            screen_view: false,
+            cua: false,
+        };
+        let mut m2 = ToolPermissions::default();
+        let denied = mount_tool_groups(&json!({ "groups": ["cua"] }), auth_browser_only, &mut m2);
+        assert_eq!(denied["ok"], false);
+        assert!(!m2.cua);
+
+        // Mounting all authorized groups exposes screen/cua and removes `tools_mount`
+        let full = tool_definitions(true, false, auth_all, auth_all);
         let f_names = names(&full);
         assert!(f_names.contains(&"pet_look_screen"));
         assert!(f_names.contains(&"cua_click"));
+        assert!(!f_names.contains(&"tools_mount"));
     }
 }

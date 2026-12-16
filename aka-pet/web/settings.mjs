@@ -164,9 +164,16 @@ function renderState(payload) {
   $('#profileInput').value = payload.profile || s.profile || '';
   $('#urlInput').value = payload.url || s.modelUrl || '';
   $('#modelInput').value = payload.model || s.modelName || '';
+  if ($('#visionUrlInput')) $('#visionUrlInput').value = s.visionUrl || '';
+  if ($('#visionModelInput')) $('#visionModelInput').value = s.visionModel || '';
   $('#promptInput').value = s.systemPrompt || '';
   $('#rememberKeySwitch').setAttribute('aria-checked', String(Boolean(s.rememberKey)));
   $('#keyInput').placeholder = payload.hasKey ? '已保存密钥，留空则沿用' : '输入 API 密钥（本地免鉴权可留空）';
+  if ($('#visionKeyInput')) {
+    $('#visionKeyInput').placeholder = payload.hasVisionKey
+      ? '已保存多模态密钥，留空则沿用'
+      : '输入多模态 API 密钥（同地址留空可复用主密钥）';
+  }
 
   const pill = $('#connStatus');
   if (payload.configured) {
@@ -466,14 +473,17 @@ $('#testConnBtn').onclick = async () => {
   }
 };
 
-async function commitModelConfig({ url, model, apiKey, rememberKey, systemPrompt, profile }) {
+async function commitModelConfig({
+  url, model, apiKey, visionUrl, visionModel, visionKey, rememberKey, systemPrompt, profile,
+}) {
   $('#saveConnBtn').disabled = true;
   setFeedback('正在连接…');
   try {
     const payload = await invoke('save_model_config', {
-      url, model, apiKey, rememberKey, systemPrompt, profile,
+      url, model, apiKey, visionUrl, visionModel, visionKey, rememberKey, systemPrompt, profile,
     });
     $('#keyInput').value = '';
+    if ($('#visionKeyInput')) $('#visionKeyInput').value = '';
     renderState(payload);
     setFeedback(`已保存并连接 · 资料 ${payload.profile}`);
   } catch (err) {
@@ -487,21 +497,25 @@ $('#saveConnBtn').onclick = async () => {
   const url = $('#urlInput').value.trim();
   const model = $('#modelInput').value.trim();
   const apiKey = $('#keyInput').value;
+  const visionUrl = $('#visionUrlInput')?.value.trim() || '';
+  const visionModel = $('#visionModelInput')?.value.trim() || '';
+  const visionKey = $('#visionKeyInput')?.value || '';
   const rememberKey = $('#rememberKeySwitch').getAttribute('aria-checked') === 'true';
   const systemPrompt = $('#promptInput').value;
   const profile = $('#profileInput').value.trim();
   const prevUrl = currentPayload?.url || '';
   const prevProfile = currentPayload?.profile || '';
+  const cfgArgs = { url, model, apiKey, visionUrl, visionModel, visionKey, rememberKey, systemPrompt, profile };
   if (prevUrl && url && prevUrl !== url && profile && profile === prevProfile) {
     openSheet({
       title: '确认切换模型服务？',
       desc: `切换后，资料「${profile}」的人格、记忆摘要与近期对话会发送给新服务地址（${url}）。如需隔离，请先修改资料身份名称。`,
       confirmText: '确认并连接',
-      onConfirm: () => commitModelConfig({ url, model, apiKey, rememberKey, systemPrompt, profile }),
+      onConfirm: () => commitModelConfig(cfgArgs),
     });
     return;
   }
-  await commitModelConfig({ url, model, apiKey, rememberKey, systemPrompt, profile });
+  await commitModelConfig(cfgArgs);
 };
 
 /* ---------- 4. 记忆库 ---------- */
@@ -936,6 +950,7 @@ $('#chatForm').onsubmit = async e => {
   input.disabled = true;
   appendChatBubble('user', text);
   const waitingRow = appendChatBubble('bot', '正在思考…', true);
+  invoke('pet_command', { kind: 'thinking', value: 'start' }).catch(() => {});
   try {
     const reply = await invoke('chat', { text });
     if (waitingRow) waitingRow.remove();
@@ -950,6 +965,7 @@ $('#chatForm').onsubmit = async e => {
       resizeChatInput();
     }
   } finally {
+    invoke('pet_command', { kind: 'thinking', value: 'end' }).catch(() => {});
     btn.disabled = false;
     input.disabled = false;
     input.focus();

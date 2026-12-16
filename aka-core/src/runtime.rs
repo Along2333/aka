@@ -557,16 +557,30 @@ impl Runtime {
         } else {
             self.permissions
         };
-        let agent_tools = if agent::enabled() {
-            Some(agent::tool_definitions(
-                self.bridge.is_some(),
-                reflecting,
-                effective_perms,
-            ))
-        } else {
-            None
-        };
+        let agent_enabled = agent::enabled();
+        let mut mounted_perms = agent::ToolPermissions::default();
         let mut extra_messages: Vec<Value> = Vec::new();
+        let (effective_text, effective_images): (String, Vec<String>) =
+            if !job.images.is_empty() && model.has_vision() {
+                let prompt = if job.text.trim().is_empty() {
+                    "Describe the attached image(s) clearly and concisely in the user's language.".to_owned()
+                } else {
+                    format!(
+                        "The user attached image(s) with this message: \"{}\". Describe everything in the image(s) relevant to answering the user accurately.",
+                        job.text.trim()
+                    )
+                };
+                match timeout_at(job.deadline, model.analyze_images(&job.images, &prompt)).await {
+                    Ok(Ok(obs)) if !obs.is_empty() => (
+                        format!("<vision_observation>\n{obs}\n</vision_observation>\n{}", job.text),
+                        Vec::new(),
+                    ),
+                    _ => (job.text.clone(), job.images.clone()),
+                }
+            } else {
+                (job.text.clone(), job.images.clone())
+            };
+
         let mut agent_steps: usize = 0;
         let mut reads = 0;
         let mut entry = None;
@@ -574,16 +588,24 @@ impl Runtime {
             // Hold JSON-shaped replies until we know whether they are private read requests.
             let mut held = String::new();
             let mut spoken = reflecting;
-            let active_tools = agent_tools
-                .as_deref()
-                .filter(|_| agent_steps < agent::MAX_AGENT_STEPS);
+            let active_tools_owned = if agent_enabled && agent_steps < agent::MAX_AGENT_STEPS {
+                Some(agent::tool_definitions(
+                    self.bridge.is_some(),
+                    reflecting,
+                    effective_perms,
+                    mounted_perms,
+                ))
+            } else {
+                None
+            };
+            let active_tools = active_tools_owned.as_deref();
             let model_turn = {
                 let generation = model.generate(
                     &history,
                     &context,
                     job.source,
-                    &job.text,
-                    &job.images,
+                    &effective_text,
+                    &effective_images,
                     &extra_messages,
                     active_tools,
                     job.stream,
@@ -642,7 +664,20 @@ impl Runtime {
                     extra_messages.push(assistant_message);
                     let mut tool_images: Vec<(String, String)> = Vec::new();
                     for call in calls {
-                        let (output, image) = timeout_at(
+                        if call.name == "tools_mount" {
+                            let res = agent::mount_tool_groups(
+                                &call.arguments,
+                                effective_perms,
+                                &mut mounted_perms,
+                            );
+                            extra_messages.push(json!({
+                                "role": "tool",
+                                "tool_call_id": call.id,
+                                "content": res.to_string()
+                            }));
+                            continue;
+                        }
+                        let (mut output, image) = timeout_at(
                             job.deadline,
                             agent::execute_tool(
                                 &call.name,
@@ -657,14 +692,69 @@ impl Runtime {
                         )
                         .await
                         .map_err(|_| "model_timeout")?;
+                        if let Some(img) = image {
+                            if model.has_vision() {
+                                let focus = call.arguments["focus"].as_str().unwrap_or("").trim();
+                                let meta: Value =
+                                    serde_json::from_str(&output).unwrap_or_else(|_| json!({}));
+                                let rect_hint = if !meta["window_rect"].is_null() {
+                                    format!("Window screen rect: {}.", meta["window_rect"])
+                                } else if !meta["region"].is_null() {
+                                    format!("Captured screen region: {}.", meta["region"])
+                                } else {
+                                    String::new()
+                                };
+                                let vision_prompt = if focus.is_empty() {
+                                    format!(
+                                        "Screenshot from `{}`. {} Describe what is visible and read key text.",
+                                        call.name, rect_hint
+                                    )
+                                } else {
+                                    format!(
+                                        "Screenshot from `{}`. {} Focus: {}. Give exact desktop screen (x, y) center coordinates if locating a clickable element.",
+                                        call.name, rect_hint, focus
+                                    )
+                                };
+                                match timeout_at(
+                                    job.deadline,
+                                    model.analyze_images(&[img], &vision_prompt),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(analysis)) => {
+                                        if let Ok(mut v) = serde_json::from_str::<Value>(&output) {
+                                            if let Some(obj) = v.as_object_mut() {
+                                                obj.insert("visual_analysis".into(), json!(analysis));
+                                                output = v.to_string();
+                                            }
+                                        }
+                                    }
+                                    Ok(Err(err)) => {
+                                        if let Ok(mut v) = serde_json::from_str::<Value>(&output) {
+                                            if let Some(obj) = v.as_object_mut() {
+                                                obj.insert("vision_error".into(), json!(err));
+                                                output = v.to_string();
+                                            }
+                                        }
+                                    }
+                                    Err(_) => {
+                                        if let Ok(mut v) = serde_json::from_str::<Value>(&output) {
+                                            if let Some(obj) = v.as_object_mut() {
+                                                obj.insert("vision_error".into(), json!("vision_timeout"));
+                                                output = v.to_string();
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                tool_images.push((call.name, img));
+                            }
+                        }
                         extra_messages.push(json!({
                             "role": "tool",
                             "tool_call_id": call.id,
                             "content": output
                         }));
-                        if let Some(img) = image {
-                            tool_images.push((call.name, img));
-                        }
                     }
                     for (tool_name, img_url) in tool_images {
                         extra_messages.push(json!({

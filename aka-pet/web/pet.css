@@ -243,6 +243,21 @@ button:disabled { opacity: 0.46; cursor: wait; }
   height: 16px;
   animation-delay: 0.44s;
 }
+#think-cloud .tc-label {
+  position: absolute;
+  left: 20px;
+  bottom: 44px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-cell);
+  border: 0.5px solid var(--separator);
+  box-shadow: 0 5px 14px rgba(15, 35, 66, 0.16);
+  color: var(--label);
+  font: 600 11.5px/1.25 var(--font);
+  white-space: nowrap;
+  animation: thinkFloat 1.8s ease-in-out infinite;
+}
+#think-cloud .tc-label[hidden] { display: none; }
 @keyframes thinkFloat {
   0%, 100% { transform: translateY(2px) scale(0.86); opacity: 0.48; }
   50% { transform: translateY(-4px) scale(1.06); opacity: 0.96; }

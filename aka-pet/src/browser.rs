@@ -72,6 +72,19 @@ pub fn is_browser_visible() -> bool {
     BROWSER_VISIBLE.load(Ordering::Relaxed)
 }
 
+fn raise_browser_window(app: &AppHandle, win: &Window) {
+    let w = win.clone();
+    let _ = app.run_on_main_thread(move || {
+        let _ = w.unminimize();
+        let _ = w.show();
+        // Briefly toggle always-on-top so Windows 11 reliably raises the window above
+        // foreground apps (such as full-screen/maximized video players or Settings).
+        let _ = w.set_always_on_top(true);
+        let _ = w.set_focus();
+        let _ = w.set_always_on_top(false);
+    });
+}
+
 pub fn set_browser_visible(app: &AppHandle, visible: bool) -> bool {
     BROWSER_VISIBLE.store(visible, Ordering::Relaxed);
     let (tabs_snapshot, active_id) = {
@@ -84,13 +97,14 @@ pub fn set_browser_visible(app: &AppHandle, visible: bool) -> bool {
         if let Some(win) = app.get_webview_window(&t.label) {
             if visible {
                 if active_id.as_deref() == Some(t.id.as_str()) {
-                    let _ = win.show();
-                    let _ = win.unminimize();
-                    let _ = win.set_focus();
+                    raise_browser_window(app, &win);
                     touched = true;
                 }
             } else {
-                let _ = win.hide();
+                let w = win.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let _ = w.hide();
+                });
                 touched = true;
             }
         }
@@ -346,6 +360,12 @@ fn emit_act(app: &AppHandle, act: &str) {
     }
 }
 
+fn emit_browser_state(app: &AppHandle, open: bool, act: Option<&str>) {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit("browser-state", json!({ "open": open, "act": act }));
+    }
+}
+
 fn classify_site_act(host: &str) -> &'static str {
     let h = host.to_ascii_lowercase();
     if h.contains("bilibili")
@@ -363,6 +383,15 @@ fn classify_site_act(host: &str) -> &'static str {
         || h.contains("tieba")
         || h.contains("x.com")
         || h.contains("twitter")
+        || h.contains("miyoushe")
+        || h.contains("hoyolab")
+        || h.contains("nga")
+        || h.contains("taptap")
+        || h.contains("douban")
+        || h.contains("v2ex")
+        || h.contains("hupu")
+        || h.contains("bbs")
+        || h.contains("forum")
     {
         "browse-forum"
     } else {
@@ -450,8 +479,7 @@ fn create_new_tab(app: &AppHandle, profile_dir: &PathBuf, url: Url) -> Result<(S
         .build()
         .map_err(|e| format!("create_browser_failed: {e}"))?;
     if show_now {
-        let _ = win.show();
-        let _ = win.set_focus();
+        raise_browser_window(app, &win);
     }
     {
         let mut st = tabs_state().lock().unwrap();
@@ -476,8 +504,7 @@ fn ensure_browser_window(app: &AppHandle, profile_dir: &PathBuf, url: Url) -> Re
     if let Some(label) = existing_label {
         if let Some(win) = app.get_webview_window(&label) {
             if is_browser_visible() {
-                let _ = win.show();
-                let _ = win.unminimize();
+                raise_browser_window(app, &win);
             }
             win.navigate(url).map_err(|e| format!("navigate_failed: {e}"))?;
             return Ok(win);
@@ -508,7 +535,11 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
             "hint": "Browser surfing is turned off in Tools settings."
         });
     }
-    if matches!(tool, "pet_look_screen" | "cua_zoom" | "cua_windows") && !is_screen_view_enabled() {
+    if matches!(
+        tool,
+        "pet_look_screen" | "pet_capture_window" | "cua_zoom" | "cua_windows"
+    ) && !is_screen_view_enabled()
+    {
         return json!({
             "ok": false,
             "error": "screen_view_disabled",
@@ -516,6 +547,15 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
         });
     }
     match tool {
+        "pet_notify" => {
+            if let Some(status) = args["status"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                emit_status(app, status);
+            }
+            if let Some(act) = args["act"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                emit_act(app, act);
+            }
+            json!({ "ok": true })
+        }
         "pet_ask" => {
             let question = args["question"].as_str().unwrap_or("").trim();
             let options: Vec<String> = args["options"]
@@ -573,10 +613,12 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
                 _ => return json!({"ok": false, "error": "invalid_url"}),
             };
             let host = parsed.host_str().unwrap_or("网页").to_owned();
+            let site_act = classify_site_act(&host);
             emit_status(app, &format!("正在打开 {host}…"));
-            emit_act(app, classify_site_act(&host));
+            emit_act(app, site_act);
             match ensure_browser_window(app, profile_dir, parsed) {
                 Ok(win) => {
+                    emit_browser_state(app, true, Some(site_act));
                     wait_ready(&win);
                     eval_json(&win, SNAPSHOT_JS)
                         .unwrap_or_else(|e| json!({"ok": false, "error": e}))
@@ -773,22 +815,27 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
             eval_json(&win, SNAPSHOT_JS).unwrap_or_else(|e| json!({"ok": false, "error": e}))
         }
         "browser_close" => {
-            let label = {
+            let (label, has_more) = {
                 let mut st = tabs_state().lock().unwrap();
                 prune_closed_tabs(app, &mut st);
-                st.active
+                let removed_label = st
+                    .active
                     .as_ref()
                     .and_then(|aid| st.tabs.iter().position(|t| &t.id == aid))
                     .map(|idx| {
                         let removed = st.tabs.remove(idx);
                         st.active = st.tabs.last().map(|t| t.id.clone());
                         removed.label
-                    })
+                    });
+                (removed_label, !st.tabs.is_empty())
             };
             if let Some(l) = label {
                 if let Some(win) = app.get_webview_window(&l) {
                     let _ = win.close();
                 }
+            }
+            if !has_more {
+                emit_browser_state(app, false, None);
             }
             json!({"ok": true, "closed": true})
         }
@@ -802,10 +849,12 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
                         _ => return json!({"ok": false, "error": "invalid_url"}),
                     };
                     let host = parsed.host_str().unwrap_or("新标签").to_owned();
+                    let site_act = classify_site_act(&host);
                     emit_status(app, &format!("正在新标签打开 {host}…"));
-                    emit_act(app, classify_site_act(&host));
+                    emit_act(app, site_act);
                     match create_new_tab(app, profile_dir, parsed) {
                         Ok((id, win)) => {
+                            emit_browser_state(app, true, Some(site_act));
                             wait_ready(&win);
                             let mut snap = eval_json(&win, SNAPSHOT_JS)
                                 .unwrap_or_else(|e| json!({"ok": false, "error": e}));
@@ -849,7 +898,7 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
                 }
                 "close" => {
                     let target_id = args["id"].as_str().unwrap_or("").trim();
-                    let removed_label = {
+                    let (removed_label, has_more) = {
                         let mut st = tabs_state().lock().unwrap();
                         prune_closed_tabs(app, &mut st);
                         let idx = if target_id.is_empty() {
@@ -859,17 +908,21 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
                         } else {
                             st.tabs.iter().position(|t| t.id == target_id)
                         };
-                        idx.map(|i| {
+                        let removed_label = idx.map(|i| {
                             let removed = st.tabs.remove(i);
                             if st.active.as_deref() == Some(removed.id.as_str()) {
                                 st.active = st.tabs.last().map(|t| t.id.clone());
                             }
                             removed.label
-                        })
+                        });
+                        (removed_label, !st.tabs.is_empty())
                     };
                     if let Some(l) = removed_label {
                         if let Some(win) = app.get_webview_window(&l) {
                             let _ = win.close();
+                        }
+                        if !has_more {
+                            emit_browser_state(app, false, None);
                         }
                         json!({"ok": true, "closed": true})
                     } else {
@@ -910,7 +963,17 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
                     "已将内置浏览器收到后台"
                 },
             );
-            json!({ "ok": true, "visible": visible, "hasOpenTab": applied })
+            if visible && !applied {
+                json!({
+                    "ok": false,
+                    "error": "no_open_browser_tab",
+                    "visible": true,
+                    "hasOpenTab": false,
+                    "hint": "Window visibility is now enabled, but no browser tab is open yet (previous tabs close when the app restarts). Call browser_open(url) now and the window will appear on the user's desktop."
+                })
+            } else {
+                json!({ "ok": true, "visible": visible, "hasOpenTab": applied })
+            }
         }
         "browser_screenshot" => {
             emit_status(app, "正在截取网页画面…");
@@ -955,17 +1018,32 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
             }
         }
         "pet_look_screen" => {
-            emit_status(app, "正在看一眼屏幕…");
-            emit_act(app, "peek-screen");
-            match crate::capture::capture_primary_screen(1280) {
+            emit_status(app, "正在举机拍照看屏幕…");
+            emit_act(app, "take-photo");
+            match crate::capture::capture_primary_screen(1920) {
                 Ok((w, h, data_url)) => json!({
                     "ok": true,
+                    "window_rect": { "x": 0, "y": 0, "width": w, "height": h },
                     "width": w,
                     "height": h,
                     "image_data_url": data_url
                 }),
                 Err(e) => json!({"ok": false, "error": e}),
             }
+        }
+        "pet_capture_window" => {
+            let title = args["title"].as_str().unwrap_or("").trim();
+            let bring_front = args["bring_front"].as_bool().unwrap_or(true);
+            emit_status(
+                app,
+                if title.is_empty() {
+                    "正在举机拍摄当前窗口…"
+                } else {
+                    "正在举机拍摄目标窗口…"
+                },
+            );
+            emit_act(app, "take-photo");
+            crate::cua::capture_window(title, bring_front)
         }
         "cua_windows" => {
             emit_status(app, "正在查看打开的窗口…");

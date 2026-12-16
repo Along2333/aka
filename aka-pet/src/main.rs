@@ -49,6 +49,7 @@ struct AppState {
     root: PathBuf,
     settings: Mutex<Settings>,
     runtime_key: Mutex<String>,
+    runtime_vision_key: Mutex<String>,
     core: Mutex<Option<Arc<Mutex<Client>>>>,
     info: Mutex<CoreInfo>,
     last_physics: Mutex<Option<PhysicsMemory>>,
@@ -69,10 +70,15 @@ fn connect_with(
     url: &str,
     model: &str,
     api_key: &str,
+    vision_url: &str,
+    vision_model: &str,
+    vision_key: &str,
     system_prompt: &str,
 ) -> Result<(Client, String, Value), String> {
     let url = url.trim();
     let model = model.trim();
+    let vision_url = vision_url.trim();
+    let vision_model = vision_model.trim();
     if url.is_empty() || model.is_empty() {
         return Err("missing_endpoint_or_model".into());
     }
@@ -97,6 +103,22 @@ fn connect_with(
     env::set_var("AKA_MODEL_URL", url);
     env::set_var("AKA_MODEL", model);
     env::set_var("AKA_API_KEY", api_key);
+    if !vision_url.is_empty() && !vision_model.is_empty() {
+        let effective_vk = if !vision_key.is_empty() {
+            vision_key
+        } else if vision_url == url {
+            api_key
+        } else {
+            ""
+        };
+        env::set_var("AKA_VISION_URL", vision_url);
+        env::set_var("AKA_VISION_MODEL", vision_model);
+        env::set_var("AKA_VISION_API_KEY", effective_vk);
+    } else {
+        env::remove_var("AKA_VISION_URL");
+        env::remove_var("AKA_VISION_MODEL");
+        env::remove_var("AKA_VISION_API_KEY");
+    }
     env::set_var(
         "AKA_SYSTEM_PROMPT",
         format!("{prompt}\n{}{sticker_hint}", model_text::EXPRESSION),
@@ -106,6 +128,7 @@ fn connect_with(
         &root.join("local-data").join(&profile),
     );
     env::remove_var("AKA_API_KEY");
+    env::remove_var("AKA_VISION_API_KEY");
     let mut client = opened?;
     let state = client.call(json!({"op":"runtime"}))?;
     if state["configured"] == true {
@@ -186,6 +209,11 @@ fn build_state(root: PathBuf) -> AppState {
             String::new()
         }
     });
+    let vision_key = if cfg.remember_key && !cfg.encrypted_vision_key.is_empty() {
+        settings::decrypt_key(&cfg.encrypted_vision_key).unwrap_or_default()
+    } else {
+        String::new()
+    };
 
     let resolved_profile = if url.is_empty() {
         cfg.profile.clone()
@@ -204,7 +232,17 @@ fn build_state(root: PathBuf) -> AppState {
     };
 
     let core = if !url.is_empty() && !model.is_empty() {
-        match connect_with(&root, &resolved_profile, &url, &model, &key, &prompt) {
+        match connect_with(
+            &root,
+            &resolved_profile,
+            &url,
+            &model,
+            &key,
+            &cfg.vision_url,
+            &cfg.vision_model,
+            &vision_key,
+            &prompt,
+        ) {
             Ok((client, profile, runtime)) => {
                 info.configured = true;
                 info.profile = profile;
@@ -222,6 +260,7 @@ fn build_state(root: PathBuf) -> AppState {
         root,
         settings: Mutex::new(cfg),
         runtime_key: Mutex::new(key),
+        runtime_vision_key: Mutex::new(vision_key),
         core: Mutex::new(core),
         info: Mutex::new(info),
         last_physics: Mutex::new(None),
@@ -233,6 +272,7 @@ fn current_payload(state: &AppState) -> Value {
     let cfg = state.settings.lock().unwrap().clone();
     let info = state.info.lock().unwrap().clone();
     let has_runtime_key = !state.runtime_key.lock().unwrap().is_empty();
+    let has_runtime_vision_key = !state.runtime_vision_key.lock().unwrap().is_empty();
     json!({
         "settings": cfg.to_public_json(),
         "configured": info.configured,
@@ -242,6 +282,7 @@ fn current_payload(state: &AppState) -> Value {
         "sleeping": info.sleeping,
         "autonomySeconds": info.autonomy_seconds,
         "hasKey": has_runtime_key || !cfg.encrypted_key.is_empty(),
+        "hasVisionKey": has_runtime_vision_key || !cfg.encrypted_vision_key.is_empty(),
     })
 }
 
@@ -389,12 +430,21 @@ async fn save_model_config(
     url: String,
     model: String,
     api_key: String,
+    vision_url: Option<String>,
+    vision_model: Option<String>,
+    vision_key: Option<String>,
     remember_key: bool,
     system_prompt: String,
     profile: Option<String>,
 ) -> Result<Value, String> {
     let url = url.trim().to_owned();
     let model = model.trim().to_owned();
+    let vision_url = vision_url
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_else(|| state.settings.lock().unwrap().vision_url.clone());
+    let vision_model = vision_model
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_else(|| state.settings.lock().unwrap().vision_model.clone());
     let requested_profile = profile
         .map(|s| s.trim().to_owned())
         .unwrap_or_else(|| state.settings.lock().unwrap().profile.clone());
@@ -403,16 +453,25 @@ async fn save_model_config(
     } else {
         state.runtime_key.lock().unwrap().clone()
     };
+    let effective_vision_key = match vision_key {
+        Some(k) if !k.is_empty() => k,
+        _ => state.runtime_vision_key.lock().unwrap().clone(),
+    };
 
     let root = state.root.clone();
     let profile_c = requested_profile.clone();
     let url_c = url.clone();
     let model_c = model.clone();
     let key_c = effective_key.clone();
+    let v_url_c = vision_url.clone();
+    let v_model_c = vision_model.clone();
+    let v_key_c = effective_vision_key.clone();
     let prompt_c = system_prompt.clone();
 
     let connected = tauri::async_runtime::spawn_blocking(move || {
-        connect_with(&root, &profile_c, &url_c, &model_c, &key_c, &prompt_c)
+        connect_with(
+            &root, &profile_c, &url_c, &model_c, &key_c, &v_url_c, &v_model_c, &v_key_c, &prompt_c,
+        )
     })
     .await
     .map_err(|_| "worker".to_owned())??;
@@ -422,6 +481,8 @@ async fn save_model_config(
         let mut cfg = state.settings.lock().unwrap();
         cfg.model_url = url.clone();
         cfg.model_name = model.clone();
+        cfg.vision_url = vision_url;
+        cfg.vision_model = vision_model;
         cfg.profile = profile.clone();
         cfg.system_prompt = system_prompt;
         cfg.remember_key = remember_key;
@@ -430,9 +491,15 @@ async fn save_model_config(
         } else {
             String::new()
         };
+        cfg.encrypted_vision_key = if remember_key && !effective_vision_key.is_empty() {
+            settings::encrypt_key(&effective_vision_key)?
+        } else {
+            String::new()
+        };
         cfg.save(&state.root)?;
     }
     *state.runtime_key.lock().unwrap() = effective_key;
+    *state.runtime_vision_key.lock().unwrap() = effective_vision_key;
     *state.core.lock().unwrap() = Some(Arc::new(Mutex::new(client)));
     {
         let mut info = state.info.lock().unwrap();
@@ -473,8 +540,17 @@ async fn test_model_config(
 
     tauri::async_runtime::spawn_blocking(move || {
         let start = Instant::now();
-        let (_client, profile, _) =
-            connect_with(&root, &requested_profile, &url, &model, &effective_key, &prompt)?;
+        let (_client, profile, _) = connect_with(
+            &root,
+            &requested_profile,
+            &url,
+            &model,
+            &effective_key,
+            "",
+            "",
+            "",
+            &prompt,
+        )?;
         Ok(json!({
             "ok": true,
             "profile": profile,
@@ -934,15 +1010,42 @@ fn spatial_context_line(app: &AppHandle, state: &AppState) -> String {
         }
     }
     if let Some(mem) = state.last_physics.lock().unwrap().as_ref() {
-        if mem.at.elapsed().as_secs() <= 120 {
-            parts.push(format!("最近体感: {}", mem.summary));
+        let secs = mem.at.elapsed().as_secs();
+        if secs <= 120 {
+            parts.push(format!("最近体感: {}（{}秒前）", mem.summary, secs));
         }
+    }
+    parts.push(format!("用户键鼠: {}", desktop::user_activity_summary()));
+    if let Some(win_title) = desktop::foreground_window_summary() {
+        parts.push(format!("当前在看窗口: {win_title}"));
     }
     if parts.is_empty() {
         String::new()
     } else {
         format!("[空间与体感感知: {}]", parts.join("；"))
     }
+}
+
+#[tauri::command]
+fn report_touch(state: tauri::State<'_, AppState>, zone: String, count: u32) {
+    let area = match zone.trim() {
+        "head" => "头顶",
+        "ear" => "耳朵/发饰",
+        "body" => "肩膀/裙身",
+        "paw" => "手",
+        "tail" => "裙摆/尾巴",
+        _ => "身体",
+    };
+    let n = count.max(1);
+    let summary = if n == 1 {
+        format!("被轻轻摸/点了一下{area}")
+    } else {
+        format!("被连续摸/点了 {n} 下{area}")
+    };
+    *state.last_physics.lock().unwrap() = Some(PhysicsMemory {
+        summary,
+        at: Instant::now(),
+    });
 }
 
 #[tauri::command]
@@ -1264,6 +1367,7 @@ fn main() {
             get_spatial_state,
             move_window,
             take_release_velocity,
+            report_touch,
             report_physics,
             open_settings,
             close_settings,

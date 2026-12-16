@@ -571,6 +571,68 @@ function scheduleHideDock() {
   }
 }
 
+let idleActTimer = null;
+let idleHoldTimer = null;
+let ambientBrowserAct = null;
+
+function clearIdleHold() {
+  clearTimeout(idleHoldTimer);
+  idleHoldTimer = null;
+}
+
+function restoreAmbientActivity() {
+  if (!motion.awake || motion.busy || composing || press || ragdoll || walker) return;
+  if (ambientBrowserAct) {
+    actor.setActivity?.(ambientBrowserAct);
+  } else {
+    actor.setActivity?.(null);
+  }
+}
+
+function pickIdleAct() {
+  const energy = Number(affectState.energy ?? 0.72);
+  const valence = Number(affectState.valence ?? 0.15);
+  let pool;
+  if (energy < 0.35) {
+    pool = ['sleepy', 'sip-tea', 'soft-sigh'];
+  } else if (valence < -0.22) {
+    pool = ['worried-soft', 'soft-sigh', 'ponder'];
+  } else if (valence > 0.42) {
+    pool = ['sip-tea', 'music-sway', 'fan', 'shy-fan', 'gentle-cheer'];
+  } else {
+    pool = ['sip-tea', 'browse-read', 'music-sway', 'jot-note', 'fan', 'look'];
+  }
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function scheduleIdleAct() {
+  clearTimeout(idleActTimer);
+  const delayMs = 18000 + Math.random() * 18000;
+  idleActTimer = setTimeout(() => {
+    idleActTimer = null;
+    if (
+      motion.awake && !motion.busy && !composing && !press && !ragdoll && !walker &&
+      $('#bubble').hidden && !document.hidden
+    ) {
+      if (ambientBrowserAct) {
+        actor.setActivity?.(ambientBrowserAct);
+      } else {
+        const act = pickIdleAct();
+        if (actor.setActivity?.(act)) {
+          clearIdleHold();
+          idleHoldTimer = setTimeout(() => {
+            idleHoldTimer = null;
+            if (!motion.busy) restoreAmbientActivity();
+          }, 6500 + Math.random() * 4000);
+        } else {
+          actor.perform?.(act, v => sleep(v, true));
+        }
+      }
+    }
+    scheduleIdleAct();
+  }, delayMs);
+}
+
 async function syncAffectEmbodiment() {
   if (!configured) return;
   try {
@@ -751,9 +813,15 @@ function startAlarmPolling() {
   }, 2500);
 }
 
-function setThinkingCloud(active) {
+function setThinkingCloud(active, label = '') {
   const cloud = $('#think-cloud');
+  const tag = $('#think-label');
   if (cloud) cloud.hidden = !active;
+  if (tag) {
+    const text = active && typeof label === 'string' ? label.trim() : '';
+    tag.textContent = text;
+    tag.hidden = !text;
+  }
   if (active) {
     clearSpeech();
     clearAsk(false);
@@ -781,8 +849,14 @@ function scheduleBubbleHide(ms) {
       playSpeechBeat(speechState.index + 1);
       return;
     }
+    const sleepAfter = Boolean(speechState?.sleepAfter);
     clearSpeech();
     $('#bubble').hidden = true;
+    if (sleepAfter) {
+      sleep(true, true);
+    } else {
+      restoreAmbientActivity();
+    }
   }, ms);
 }
 
@@ -804,6 +878,10 @@ function finishCurrentBeat() {
   speechState.done = true;
   renderReply(beat.text);
   const isLast = speechState.index >= speechState.beats.length - 1;
+  if (isLast && speechState.sleepAfter) {
+    speechState.sleepAfter = false;
+    sleep(true, true);
+  }
   if (!bubbleHover) scheduleBubbleHide(beatHoldMs(beat.text, isLast));
 }
 
@@ -868,7 +946,15 @@ function speak(rawText) {
     $('#bubble').hidden = true;
     return;
   }
-  speechState = { beats, index: 0, shown: 0, done: false };
+  const isSleepAct = a => typeof a === 'string' && ['sleep', '睡觉', '打盹'].includes(a.trim().toLowerCase());
+  let sleepAfter = false;
+  for (const b of beats) {
+    if (isSleepAct(b.act)) {
+      sleepAfter = true;
+      delete b.act;
+    }
+  }
+  speechState = { beats, index: 0, shown: 0, done: false, sleepAfter };
   playSpeechBeat(0);
 }
 
@@ -919,6 +1005,8 @@ function fold() {
   pendingImages = [];
   renderComposerImages();
   composing = false;
+  actor.setListening?.(false);
+  restoreAmbientActivity();
   document.body.classList.remove('is-composing');
   composer.hidden = true;
   input.blur();
@@ -933,6 +1021,9 @@ function compose() {
     return;
   }
   if (!motion.awake) sleep(false);
+  clearIdleHold();
+  actor.setActivity?.(null);
+  actor.setListening?.(true);
   composing = true;
   document.body.classList.add('is-composing');
   clearTimeout(hoverTimer);
@@ -1013,13 +1104,18 @@ composer.onsubmit = async e => {
   pendingImages = [];
   renderComposerImages();
   fold();
-  if (!actor.perform?.('ponder', v => sleep(v, true))) action('curious');
+  clearIdleHold();
+  if (!actor.setActivity?.('ponder') && !actor.perform?.('ponder', v => sleep(v, true))) {
+    action('curious');
+  }
   setThinkingCloud(true);
   try {
     const result = await invoke('chat', { text, images: imagesToSend.length ? imagesToSend : null });
+    actor.setActivity?.(ambientBrowserAct || null);
     speak(result);
     syncAffectEmbodiment();
   } catch {
+    actor.setActivity?.(ambientBrowserAct || null);
     setThinkingCloud(false);
     if (!input.value) input.value = text;
     if (!pendingImages.length && imagesToSend.length) {
@@ -1032,6 +1128,7 @@ composer.onsubmit = async e => {
     setThinkingCloud(false);
     motion.busy = false;
     $('#submit').disabled = false;
+    restoreAmbientActivity();
   }
 };
 
@@ -1057,6 +1154,8 @@ function track(x, y) {
   }
 }
 
+let lastTouch = { zone: '', count: 0, at: 0 };
+
 function end(click) {
   if (!press) return;
   const { moved, zone } = press;
@@ -1068,8 +1167,29 @@ function end(click) {
     return;
   }
   if (!click) return;
+  const now = Date.now();
+  if (lastTouch.zone === zone && now - lastTouch.at <= 6000) {
+    lastTouch.count += 1;
+  } else {
+    lastTouch = { zone, count: 1, at: now };
+  }
+  lastTouch.at = now;
+  invoke('report_touch', { zone, count: lastTouch.count }).catch(() => {});
   if (!motion.awake) sleep(false);
-  else action(reactions[zone]);
+  else {
+    clearIdleHold();
+    const zoneActs = {
+      head: ['shy-fan', 'hands-to-cheeks'],
+      ear: ['gentle-startle', 'wink'],
+      body: ['fan', 'curtsy'],
+      paw: ['wave', 'gentle-cheer'],
+      tail: ['hop', 'spin'],
+    }[zone];
+    const picked = zoneActs ? zoneActs[Math.floor(Math.random() * zoneActs.length)] : null;
+    if (!picked || !actor.perform?.(picked, v => sleep(v, true))) {
+      action(reactions[zone]);
+    }
+  }
 }
 
 document.addEventListener('pointermove', e => { if (press?.id === e.pointerId) track(e.clientX, e.clientY); });
@@ -1116,6 +1236,7 @@ const initial = await invoke('ready');
 applySettings(initial);
 refreshUserStickers();
 syncAffectEmbodiment();
+scheduleIdleAct();
 startAlarmPolling();
 pointer();
 
@@ -1127,12 +1248,28 @@ try {
   });
   await listen('agent-status', e => {
     if (motion.busy && !activeAsk && typeof e.payload === 'string' && e.payload.trim()) {
-      setThinkingCloud(true);
+      setThinkingCloud(true, e.payload.trim());
+    }
+  });
+  await listen('browser-state', e => {
+    const payload = e.payload;
+    if (payload && typeof payload === 'object') {
+      ambientBrowserAct = payload.open && typeof payload.act === 'string' ? payload.act : null;
+      if (motion.awake && !press && !ragdoll && !composing) {
+        if (ambientBrowserAct) {
+          clearIdleHold();
+          actor.setActivity?.(ambientBrowserAct);
+        } else if (!motion.busy) {
+          actor.setActivity?.(null);
+        }
+      }
     }
   });
   await listen('agent-act', e => {
-    if (typeof e.payload === 'string' && e.payload.trim() && motion.awake) {
-      if (!actor.perform?.(e.payload.trim(), v => sleep(v, true))) {
+    const act = typeof e.payload === 'string' ? e.payload.trim() : '';
+    if (act && motion.awake) {
+      clearIdleHold();
+      if (!actor.setActivity?.(act) && !actor.perform?.(act, v => sleep(v, true))) {
         motion.play('curious', 1.2);
       }
     }
@@ -1146,12 +1283,30 @@ try {
     const { kind, value } = e.payload ?? {};
     if (kind === 'sleep') {
       sleep(Boolean(value));
+    } else if (kind === 'thinking') {
+      if (value === 'start') {
+        if (!motion.awake) sleep(false);
+        clearIdleHold();
+        motion.busy = true;
+        if (!actor.setActivity?.('ponder') && !actor.perform?.('ponder', v => sleep(v, true))) {
+          action('curious');
+        }
+        setThinkingCloud(true);
+      } else {
+        setThinkingCloud(false);
+        motion.busy = false;
+        restoreAmbientActivity();
+      }
     } else if (kind === 'act' && typeof value === 'string') {
       if (!motion.awake) sleep(false);
-      if (!actor.perform?.(value, v => sleep(v, true))) {
+      clearIdleHold();
+      if (!actor.setActivity?.(value) && !actor.perform?.(value, v => sleep(v, true))) {
         action('wave');
       }
     } else if (kind === 'say' && typeof value === 'string') {
+      setThinkingCloud(false);
+      motion.busy = false;
+      actor.setActivity?.(ambientBrowserAct || null);
       speak(value);
     }
   });

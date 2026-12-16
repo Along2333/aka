@@ -7,23 +7,39 @@ const clamp = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
 
 export function presentation(text) {
   let rest = text;
-  const marker = /^\[(joy|curious|calm|sad|blush|wave)\]\s*/.exec(rest);
-  const mood = marker?.[1] ?? 'calm';
-  if (marker) rest = rest.slice(marker[0].length);
+  let mood = 'calm';
   let act;
-  const actCue = /^(?:\[act:([^\]]{1,32})\]|【([^】]{1,24})】)\s*/i.exec(rest);
-  if (actCue) {
-    act = (actCue[1] ?? actCue[2] ?? '').trim();
-    rest = rest.slice(actCue[0].length);
-  }
-  const mv = /^\[(move|run):(left|center|right|x=\d{1,5})\]\s*/i.exec(rest);
   let move;
-  if (mv) {
-    const gait = mv[1].toLowerCase() === 'run' ? 'run' : 'walk';
-    const raw = mv[2].toLowerCase();
-    const target = raw.startsWith('x=') ? Number(raw.slice(2)) : raw;
-    move = { gait, target };
-    rest = rest.slice(mv[0].length);
+  // Parse leading [mood], [act:...], [move:...] in any order
+  for (let i = 0; i < 4; i++) {
+    const marker = /^\[(joy|curious|calm|sad|blush|wave)\]\s*/.exec(rest);
+    if (marker) {
+      mood = marker[1];
+      rest = rest.slice(marker[0].length);
+      continue;
+    }
+    const actCue = /^(?:\[act:([^\]]{1,32})\]|【([^】]{1,24})】)\s*/i.exec(rest);
+    if (actCue) {
+      act = (actCue[1] ?? actCue[2] ?? '').trim();
+      rest = rest.slice(actCue[0].length);
+      continue;
+    }
+    const mv = /^\[(move|run):(left|center|right|x=\d{1,5})\]\s*/i.exec(rest);
+    if (mv) {
+      const gait = mv[1].toLowerCase() === 'run' ? 'run' : 'walk';
+      const raw = mv[2].toLowerCase();
+      const target = raw.startsWith('x=') ? Number(raw.slice(2)) : raw;
+      move = { gait, target };
+      rest = rest.slice(mv[0].length);
+      continue;
+    }
+    break;
+  }
+  // Also allow a trailing [act:...] at the end of a line (e.g. "晚安。[act:sleep]")
+  const tailAct = /\s*\[act:([^\]]{1,32})\]\s*$/i.exec(rest);
+  if (tailAct) {
+    if (!act) act = tailAct[1].trim();
+    rest = rest.slice(0, tailAct.index);
   }
   const out = { mood, text: rest };
   if (act) out.act = act;

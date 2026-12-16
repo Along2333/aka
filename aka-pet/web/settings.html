@@ -258,6 +258,28 @@
           </div>
         </div>
 
+        <p class="section-label">多模态识别服务（图片 / 屏幕 / 窗口精准定位 · 可选）</p>
+        <div class="group">
+          <div class="row">
+            <div class="row-main">
+              <label class="row-title" for="visionUrlInput">多模态服务地址</label>
+              <div class="row-sub">专用于图片识别、窗口/屏幕截图与元素坐标定位；留空则由主对话模型直接处理</div>
+            </div>
+            <input class="text-field" id="visionUrlInput" type="url" placeholder="例如：https://api.example.com/v1/chat/completions">
+          </div>
+          <div class="row">
+            <div class="row-main"><label class="row-title" for="visionModelInput">多模态模型 ID</label></div>
+            <input class="text-field" id="visionModelInput" type="text" placeholder="例如：支持视觉的多模态模型 ID">
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <label class="row-title" for="visionKeyInput">多模态 API 密钥</label>
+              <div class="row-sub">留空时若服务地址与主模型相同则复用主密钥；勾选记住密钥时会一并本机加密保存</div>
+            </div>
+            <input class="text-field" id="visionKeyInput" type="password" autocomplete="off" placeholder="输入多模态 API 密钥">
+          </div>
+        </div>
+
         <p class="section-label">附加角色指令（可选）</p>
         <div class="group">
           <div class="row row-block">

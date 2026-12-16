@@ -429,6 +429,68 @@ pub fn focus_window(query: &str) -> Value {
     }
 }
 
+pub fn capture_window(query: &str, bring_front: bool) -> Value {
+    let q = query.trim().to_ascii_lowercase();
+    let windows = enumerate_windows();
+    let found = if q.is_empty() {
+        windows.into_iter().find(|w| w.foreground && !w.minimized)
+    } else {
+        windows
+            .into_iter()
+            .find(|w| w.title.to_ascii_lowercase().contains(&q))
+    };
+    let Some(win) = found else {
+        return json!({
+            "ok": false,
+            "error": "window_not_found",
+            "hint": "Call cua_windows first to see available window titles."
+        });
+    };
+    let mut x = win.x;
+    let mut y = win.y;
+    let mut width = win.width;
+    let mut height = win.height;
+    if bring_front || win.minimized {
+        unsafe {
+            let hwnd = win.hwnd as *mut c_void;
+            if win.minimized {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
+        }
+        thread::sleep(Duration::from_millis(160));
+        let mut r = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            if GetWindowRect(win.hwnd as *mut c_void, &mut r) != 0 {
+                let rw = r.right - r.left;
+                let rh = r.bottom - r.top;
+                if rw >= 40 && rh >= 40 {
+                    x = r.left;
+                    y = r.top;
+                    width = rw;
+                    height = rh;
+                }
+            }
+        }
+    }
+    match crate::capture::capture_rect_png_data_url(x, y, width, height, 1920) {
+        Ok((img_w, img_h, data_url)) => json!({
+            "ok": true,
+            "title": win.title,
+            "window_rect": { "x": x, "y": y, "width": width, "height": height },
+            "width": img_w,
+            "height": img_h,
+            "image_data_url": data_url
+        }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
 pub fn zoom_screen(x: i32, y: i32, width: i32, height: i32) -> Value {
     let w = width.clamp(80, 1920);
     let h = height.clamp(80, 1200);

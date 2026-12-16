@@ -18,10 +18,13 @@ pub struct Settings {
     pub window_pos: Option<[i32; 2]>,
     pub model_url: String,
     pub model_name: String,
+    pub vision_url: String,
+    pub vision_model: String,
     pub profile: String,
     pub system_prompt: String,
     pub remember_key: bool,
     pub encrypted_key: String,
+    pub encrypted_vision_key: String,
     pub last_pane: String,
 }
 
@@ -43,10 +46,13 @@ impl Default for Settings {
             window_pos: None,
             model_url: String::new(),
             model_name: String::new(),
+            vision_url: String::new(),
+            vision_model: String::new(),
             profile: String::new(),
             system_prompt: String::new(),
             remember_key: false,
             encrypted_key: String::new(),
+            encrypted_vision_key: String::new(),
             last_pane: "pet".into(),
         }
     }
@@ -72,6 +78,12 @@ impl Settings {
         if let Some(m) = v["modelName"].as_str() {
             s.model_name = m.trim().to_owned();
         }
+        if let Some(u) = v["visionUrl"].as_str() {
+            s.vision_url = u.trim().to_owned();
+        }
+        if let Some(m) = v["visionModel"].as_str() {
+            s.vision_model = m.trim().to_owned();
+        }
         if let Some(p) = v["profile"].as_str() {
             let trimmed = p.trim();
             if valid_profile(trimmed) {
@@ -86,6 +98,9 @@ impl Settings {
         }
         if let Some(k) = v["encryptedKey"].as_str() {
             s.encrypted_key = k.to_owned();
+        }
+        if let Some(k) = v["encryptedVisionKey"].as_str() {
+            s.encrypted_vision_key = k.to_owned();
         }
         if let Some(arr) = v["windowPos"].as_array() {
             if arr.len() == 2 {
@@ -176,10 +191,13 @@ impl Settings {
             "windowPos": self.window_pos,
             "modelUrl": self.model_url,
             "modelName": self.model_name,
+            "visionUrl": self.vision_url,
+            "visionModel": self.vision_model,
             "profile": self.profile,
             "systemPrompt": self.system_prompt,
             "rememberKey": self.remember_key,
             "encryptedKey": self.encrypted_key,
+            "encryptedVisionKey": self.encrypted_vision_key,
             "lastPane": self.last_pane,
         });
         let text = serde_json::to_string_pretty(&body).map_err(|_| "serialize")?;
@@ -202,10 +220,13 @@ impl Settings {
             "allowCua": self.allow_cua,
             "modelUrl": self.model_url,
             "modelName": self.model_name,
+            "visionUrl": self.vision_url,
+            "visionModel": self.vision_model,
             "profile": self.profile,
             "systemPrompt": self.system_prompt,
             "rememberKey": self.remember_key,
             "hasSavedKey": !self.encrypted_key.is_empty(),
+            "hasSavedVisionKey": !self.encrypted_vision_key.is_empty(),
             "lastPane": self.last_pane,
         })
     }

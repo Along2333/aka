@@ -19,11 +19,151 @@ struct Point {
     y: i32,
 }
 
+#[repr(C)]
+struct LastInputInfo {
+    cb_size: u32,
+    dw_time: u32,
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn GetCursorPos(pt: *mut Point) -> i32;
     fn ScreenToClient(hwnd: isize, pt: *mut Point) -> i32;
     fn GetAsyncKeyState(key: i32) -> i16;
+    fn GetLastInputInfo(plii: *mut LastInputInfo) -> i32;
+    fn GetForegroundWindow() -> *mut std::ffi::c_void;
+    fn GetWindowTextLengthW(hwnd: *mut std::ffi::c_void) -> i32;
+    fn GetWindowTextW(hwnd: *mut std::ffi::c_void, lp_string: *mut u16, n_max_count: i32) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetTickCount() -> u32;
+}
+
+struct UserActivity {
+    peak_idle_secs: u64,
+    last_return: Option<(u64, Instant)>,
+    last_external_window: Option<(String, Instant)>,
+}
+
+static USER_ACTIVITY: Mutex<UserActivity> = Mutex::new(UserActivity {
+    peak_idle_secs: 0,
+    last_return: None,
+    last_external_window: None,
+});
+
+fn read_foreground_title() -> Option<String> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; (len as usize) + 1];
+        let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if copied <= 0 {
+            return None;
+        }
+        let title = String::from_utf16_lossy(&buf[..copied as usize]).trim().to_owned();
+        if title.is_empty() {
+            None
+        } else {
+            Some(title.chars().take(120).collect())
+        }
+    }
+}
+
+fn is_self_window_title(title: &str) -> bool {
+    let t = title.trim();
+    t.eq_ignore_ascii_case("Ayaka")
+        || t.eq_ignore_ascii_case("Aka")
+        || t.starts_with("Ayaka ")
+        || t.starts_with("Aka ")
+}
+
+/// Returns seconds since the user's last Windows mouse or keyboard input.
+pub fn user_idle_seconds() -> u64 {
+    let mut info = LastInputInfo {
+        cb_size: std::mem::size_of::<LastInputInfo>() as u32,
+        dw_time: 0,
+    };
+    let ok = unsafe { GetLastInputInfo(&mut info) != 0 };
+    if !ok {
+        return 0;
+    }
+    let now = unsafe { GetTickCount() };
+    (now.wrapping_sub(info.dw_time) / 1000) as u64
+}
+
+/// Samples current mouse/keyboard idle time and tracks the active foreground window
+/// (remembering the last non-pet window so chatting in Settings still knows what the user was viewing).
+pub fn sample_user_activity() -> u64 {
+    let idle = user_idle_seconds();
+    let fg = read_foreground_title();
+    if let Ok(mut st) = USER_ACTIVITY.lock() {
+        if idle >= 10 {
+            if idle > st.peak_idle_secs {
+                st.peak_idle_secs = idle;
+            }
+        } else {
+            if st.peak_idle_secs >= 180 {
+                st.last_return = Some((st.peak_idle_secs, Instant::now()));
+            }
+            st.peak_idle_secs = 0;
+        }
+        if let Some(title) = fg {
+            if !is_self_window_title(&title) {
+                st.last_external_window = Some((title, Instant::now()));
+            }
+        }
+    }
+    idle
+}
+
+/// Returns the user's current foreground window title (falling back to the last external window
+/// viewed within 10 minutes when the pet or its Settings panel is currently focused).
+pub fn foreground_window_summary() -> Option<String> {
+    let _ = sample_user_activity();
+    if let Some(title) = read_foreground_title() {
+        if !is_self_window_title(&title) {
+            return Some(title);
+        }
+    }
+    if let Ok(st) = USER_ACTIVITY.lock() {
+        if let Some((title, at)) = &st.last_external_window {
+            if at.elapsed().as_secs() <= 600 {
+                return Some(title.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Human-readable summary of user mouse/keyboard idle or recent return state.
+pub fn user_activity_summary() -> String {
+    let idle = sample_user_activity();
+    if let Ok(st) = USER_ACTIVITY.lock() {
+        if idle < 15 {
+            if let Some((away_secs, at)) = st.last_return {
+                let ago = at.elapsed().as_secs();
+                if ago <= 180 {
+                    let mins = (away_secs / 60).max(1);
+                    return format!("离开约 {mins} 分钟后刚刚回来（{ago}秒前重新动了键鼠）");
+                }
+            }
+        }
+    }
+    if idle >= 60 {
+        format!("已静置 {} 分钟", idle / 60)
+    } else if idle >= 10 {
+        format!("已静置 {idle} 秒")
+    } else {
+        "活跃（刚刚动过）".into()
+    }
 }
 
 #[link(name = "dwmapi")]
@@ -239,6 +379,7 @@ pub fn pointer(
     if !(0.4..=8.).contains(&scale) {
         return Err("scale".into());
     }
+    let _ = sample_user_activity();
     let handle = window.hwnd().map_err(|_| "window")?.0 as isize;
     let mut p = Point { x: 0, y: 0 };
     if unsafe { GetCursorPos(&mut p) } == 0 {

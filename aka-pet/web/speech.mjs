@@ -135,18 +135,12 @@ function splitParagraph(text, maxChars) {
   return packed.map(p => unmaskUrls(p, urls)).filter(Boolean);
 }
 
-const DSML_BLOCK = /<\s*\/?\s*[|\uFF5C\u2502\u2503\u2223\u00A6\u4E28][\s|\uFF5C\u2502\u2503\u2223\u00A6\u4E28]*DSML[\s\S]*$/i;
-
 export function sanitizeSpeech(rawText) {
   if (typeof rawText !== 'string') return '';
-  let s = rawText.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '');
-  // Strip any leaked DeepSeek DSML tool-call markup (closed or truncated)
-  s = s.replace(
-    /<\s*[|\uFF5C\u2502\u2503\u2223\u00A6\u4E28][\s|\uFF5C\u2502\u2503\u2223\u00A6\u4E28]*DSML[\s\S]*?<\s*\/\s*[|\uFF5C\u2502\u2503\u2223\u00A6\u4E28][\s|\uFF5C\u2502\u2503\u2223\u00A6\u4E28]*DSML[^>]*>/gi,
-    '',
-  );
-  s = s.replace(DSML_BLOCK, '');
-  return s.trim();
+  return rawText
+    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+    .replace(/\[cue\??(?::[^\]]*)?\]/gi, '')
+    .trim();
 }
 
 /**
