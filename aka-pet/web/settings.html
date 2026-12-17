@@ -518,6 +518,36 @@
         </div>
         <p class="footnote">以上能力默认关闭；关闭后不会向模型暴露对应工具定义，打开后立即生效。</p>
 
+        <p class="section-label">手机联动（Zafiro MCP · 安卓免 Root 控机）</p>
+        <div class="group">
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">允许桌宠操控手机</div>
+              <div class="row-sub">在手机 Zafiro 中开启「暴露为 MCP」后，支持按需调用手机 Phone-Use、Shizuku 虚拟屏、截图识图与通知</div>
+            </div>
+            <button class="switch" id="phoneSwitch" type="button" role="switch" aria-checked="false" aria-label="允许桌宠操控手机"></button>
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <label class="row-title" for="phoneUrlInput">手机 MCP 地址</label>
+              <div class="row-sub">局域网地址或 ADB 转发地址（例如 http://127.0.0.1:端口/mcp 或 http://192.168.x.x:端口/mcp）</div>
+            </div>
+            <input class="text-field" id="phoneUrlInput" type="url" placeholder="http://127.0.0.1:18080/mcp">
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <label class="row-title" for="phoneTokenInput">Bearer Token</label>
+              <div class="row-sub">与手机 Zafiro MCP 设置中的 Token 一致；勾选记住密钥时本机加密保存</div>
+            </div>
+            <input class="text-field" id="phoneTokenInput" type="password" autocomplete="off" placeholder="留空表示无 Token 鉴权">
+          </div>
+        </div>
+        <div class="action-bar" style="margin-bottom:14px">
+          <span class="inline-feedback" id="phoneFeedback" role="status"></span>
+          <button class="btn btn--secondary" id="testPhoneBtn" type="button">测试手机连接</button>
+          <button class="btn btn--tinted" id="savePhoneBtn" type="button">保存手机配置</button>
+        </div>
+
         <p class="section-label">外置扩展（发行版不内置）</p>
         <div class="group">
           <div class="row">

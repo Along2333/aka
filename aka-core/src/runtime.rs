@@ -1,6 +1,6 @@
 //! One model turn at a time. Control messages and Memory reads remain available during generation.
 use crate::{
-    agent::{self, ToolBridge, ToolPermissions},
+    agent::{self, PhoneMcpConfig, ToolBridge, ToolPermissions},
     alarms::{self, AlarmStore},
     dialogue::{check_session, Dialogues, History, Source, Turn},
     frontier::FrontierState,
@@ -72,6 +72,12 @@ enum Command {
         cua: bool,
         #[serde(default)]
         terminal: bool,
+        #[serde(default)]
+        phone: bool,
+        #[serde(default)]
+        phone_url: Option<String>,
+        #[serde(default)]
+        phone_token: Option<String>,
     },
     Frontier {
         action: String,
@@ -158,6 +164,7 @@ pub struct Runtime {
     model: Result<Arc<Model>, &'static str>,
     bridge: Option<ToolBridge>,
     permissions: ToolPermissions,
+    phone_mcp: PhoneMcpConfig,
     alarms: AlarmStore,
     queue: VecDeque<Job>,
     pending_probe: Option<u32>,
@@ -199,6 +206,7 @@ impl Runtime {
             model,
             bridge: ToolBridge::from_env(),
             permissions: ToolPermissions::from_env(),
+            phone_mcp: PhoneMcpConfig::from_env(),
             alarms: AlarmStore::open(dir),
             queue: VecDeque::new(),
             pending_probe: None,
@@ -402,18 +410,29 @@ impl Runtime {
                     screen_view,
                     cua,
                     terminal,
+                    phone,
+                    phone_url,
+                    phone_token,
                 }) => {
                     self.permissions = ToolPermissions {
                         browser,
                         screen_view,
                         cua,
                         terminal,
+                        phone,
                     };
+                    if let Some(u) = phone_url {
+                        self.phone_mcp.url = u.trim().to_owned();
+                    }
+                    if let Some(t) = phone_token {
+                        self.phone_mcp.token = t.trim().to_owned();
+                    }
                     Ok(json!({
                         "browser": browser,
                         "screenView": screen_view,
                         "cua": cua,
-                        "terminal": terminal
+                        "terminal": terminal,
+                        "phone": phone
                     }))
                 }
                 Ok(Command::Frontier {
@@ -560,12 +579,13 @@ impl Runtime {
         }
         let lookup_enabled = matches!(job.source, Source::User) && context.data.is_some();
         let effective_perms = if reflecting {
-            // Hard invariant: background reflection NEVER allows CUA, terminal, or screen capture.
+            // Hard invariant: background reflection NEVER allows CUA, terminal, phone, or screen capture.
             ToolPermissions {
                 browser: self.permissions.browser,
                 screen_view: false,
                 cua: false,
                 terminal: false,
+                phone: false,
             }
         } else {
             self.permissions
@@ -697,6 +717,7 @@ impl Runtime {
                                 &call.arguments,
                                 self.bridge.as_ref(),
                                 effective_perms,
+                                Some(&self.phone_mcp),
                                 &mut self.mind,
                                 &mut self.store,
                                 &mut self.alarms,

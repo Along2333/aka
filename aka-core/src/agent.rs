@@ -24,6 +24,7 @@ pub struct ToolPermissions {
     pub screen_view: bool,
     pub cua: bool,
     pub terminal: bool,
+    pub phone: bool,
 }
 
 impl ToolPermissions {
@@ -38,6 +39,28 @@ impl ToolPermissions {
             screen_view: flag("AKA_ALLOW_SCREEN_VIEW"),
             cua: flag("AKA_ALLOW_CUA"),
             terminal: flag("AKA_ALLOW_TERMINAL"),
+            phone: flag("AKA_ALLOW_PHONE"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PhoneMcpConfig {
+    pub url: String,
+    pub token: String,
+}
+
+impl PhoneMcpConfig {
+    pub fn from_env() -> Self {
+        Self {
+            url: env::var("AKA_PHONE_MCP_URL")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default(),
+            token: env::var("AKA_PHONE_MCP_TOKEN")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default(),
         }
     }
 }
@@ -152,6 +175,14 @@ pub fn mount_tool_groups(
                     denied.push("terminal".into());
                 }
             }
+            "phone" => {
+                if authorized.phone {
+                    mounted.phone = true;
+                    newly_mounted.push("phone");
+                } else {
+                    denied.push("phone".into());
+                }
+            }
             _ => denied.push(lower),
         }
     }
@@ -178,6 +209,7 @@ pub fn tool_definitions(
         screen_view: authorized.screen_view && mounted.screen_view,
         cua: !is_background && authorized.cua && mounted.cua,
         terminal: !is_background && authorized.terminal && mounted.terminal,
+        phone: !is_background && authorized.phone && mounted.phone,
     };
     let mut tools = vec![
         json!({
@@ -504,12 +536,15 @@ pub fn tool_definitions(
     if !is_background && authorized.terminal && !perms.terminal {
         unmounted.push("terminal");
     }
+    if !is_background && authorized.phone && !perms.phone {
+        unmounted.push("phone");
+    }
     if !unmounted.is_empty() {
         tools.push(json!({
             "type": "function",
             "function": {
                 "name": "tools_mount",
-                "description": "Load authorized external tool groups on demand for this turn only when needed: 'browser' (web browsing/fetch), 'screen' (camera screenshot & window capture), 'cua' (desktop mouse/keyboard control), 'terminal' (controlled shell command execution). Keeps casual chat lightweight.",
+                "description": "Load authorized external tool groups on demand for this turn only when needed: 'browser' (web browsing/fetch), 'screen' (camera screenshot & window capture), 'cua' (desktop mouse/keyboard control), 'terminal' (controlled shell command execution), 'phone' (control the user's Android phone via Zafiro MCP). Keeps casual chat lightweight.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -922,7 +957,190 @@ pub fn tool_definitions(
         }));
     }
 
+    if !is_background && perms.phone {
+        tools.extend([
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "phone_list_tools",
+                    "description": "List all tools currently exposed by the user's Android phone (Zafiro MCP server), including their names, descriptions, and argument schemas. Call this first when controlling the phone.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": false
+                    }
+                }
+            }),
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "phone_call",
+                    "description": "Invoke a tool exposed by the user's Android phone (Zafiro MCP server). Pass the exact tool name from phone_list_tools and its JSON arguments object. If the phone tool returns a screenshot, optional 'focus' guides vision analysis.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string", "description": "Exact MCP tool name from phone_list_tools." },
+                            "arguments": { "type": "object", "description": "JSON arguments object for the phone tool." },
+                            "focus": { "type": "string", "description": "Optional visual focus if the tool returns a phone screenshot." }
+                        },
+                        "required": ["name"]
+                    }
+                }
+            }),
+        ]);
+    }
+
     tools
+}
+
+pub fn validate_phone_mcp_url(raw: &str) -> Result<Url, &'static str> {
+    let url = Url::parse(raw.trim()).map_err(|_| "invalid_phone_mcp_url")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("unsupported_url_scheme");
+    }
+    let host = url.host_str().ok_or("invalid_phone_mcp_url")?;
+    if url.scheme() == "http" {
+        let lower = host.to_ascii_lowercase();
+        let allowed_local = lower == "localhost"
+            || lower.ends_with(".local")
+            || lower
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| match ip {
+                    IpAddr::V4(v4) => {
+                        v4.is_loopback() || v4.is_private() || v4.is_link_local()
+                    }
+                    IpAddr::V6(v6) => v6.is_loopback(),
+                });
+        if !allowed_local {
+            return Err("phone_mcp_must_be_https_or_lan");
+        }
+    }
+    Ok(url)
+}
+
+pub fn parse_mcp_rpc_body(raw: &str) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("mcp_empty_response".into());
+    }
+    if trimmed.starts_with('{') {
+        return serde_json::from_str::<Value>(trimmed)
+            .map_err(|e| format!("mcp_invalid_json: {e}"));
+    }
+    // Parse Streamable HTTP SSE (`event: message\ndata: {...}\n\n`).
+    let mut last_json: Option<Value> = None;
+    let mut buf = String::new();
+    for line in trimmed.lines() {
+        let l = line.trim_end_matches('\r');
+        if let Some(rest) = l.strip_prefix("data:") {
+            if !buf.is_empty() {
+                buf.push('\n');
+            }
+            buf.push_str(rest.trim_start());
+        } else if l.is_empty() && !buf.is_empty() {
+            if let Ok(v) = serde_json::from_str::<Value>(&buf) {
+                last_json = Some(v);
+            }
+            buf.clear();
+        }
+    }
+    if !buf.is_empty() {
+        if let Ok(v) = serde_json::from_str::<Value>(&buf) {
+            last_json = Some(v);
+        }
+    }
+    last_json.ok_or_else(|| "mcp_invalid_sse_response".to_owned())
+}
+
+async fn call_phone_mcp(
+    cfg: &PhoneMcpConfig,
+    method: &str,
+    params: Option<Value>,
+) -> Result<Value, String> {
+    let url = validate_phone_mcp_url(&cfg.url).map_err(str::to_owned)?;
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(45))
+        .no_proxy()
+        .build()
+        .map_err(|_| "phone_http_client_failed".to_owned())?;
+    let mut payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method
+    });
+    if let Some(p) = params {
+        payload["params"] = p;
+    }
+    let mut req = client
+        .post(url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .json(&payload);
+    if !cfg.token.trim().is_empty() {
+        req = req.bearer_auth(cfg.token.trim());
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("phone_mcp_unreachable: {e}"))?;
+    let status = resp.status().as_u16();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("phone_mcp_read_failed: {e}"))?;
+    if !(200..=299).contains(&status) {
+        let short: String = text.trim().chars().take(180).collect();
+        return Err(format!("phone_mcp_http_{status}: {short}"));
+    }
+    let envelope = parse_mcp_rpc_body(&text)?;
+    if let Some(err) = envelope.get("error").filter(|v| !v.is_null()) {
+        let msg = err["message"].as_str().unwrap_or("mcp_rpc_error");
+        return Err(format!("phone_mcp_error: {msg}"));
+    }
+    envelope
+        .get("result")
+        .cloned()
+        .ok_or_else(|| "phone_mcp_missing_result".to_owned())
+}
+
+pub fn format_mcp_call_result(res: &Value) -> Value {
+    let is_error = res["isError"].as_bool().unwrap_or(false);
+    let mut texts = Vec::new();
+    let mut image_data_url: Option<String> = None;
+    if let Some(blocks) = res["content"].as_array() {
+        for b in blocks {
+            match b["type"].as_str() {
+                Some("text") => {
+                    if let Some(t) = b["text"].as_str().filter(|s| !s.trim().is_empty()) {
+                        texts.push(t.to_owned());
+                    }
+                }
+                Some("image") => {
+                    if image_data_url.is_none() {
+                        if let (Some(mime), Some(data)) =
+                            (b["mimeType"].as_str(), b["data"].as_str())
+                        {
+                            if mime.starts_with("image/") && !data.is_empty() {
+                                image_data_url = Some(format!("data:{mime};base64,{data}"));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = json!({
+        "ok": !is_error,
+        "output": texts.join("\n"),
+    });
+    if let Some(img) = image_data_url {
+        out["image_data_url"] = json!(img);
+    }
+    out
 }
 
 pub fn validate_public_url(raw: &str, allow_loopback: bool) -> Result<Url, &'static str> {
@@ -1212,11 +1430,13 @@ async fn run_web_fetch(raw_url: &str) -> Value {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn execute_tool(
     name: &str,
     args: &Value,
     bridge: Option<&ToolBridge>,
     perms: ToolPermissions,
+    phone_mcp: Option<&PhoneMcpConfig>,
     mind: &mut Mind,
     store: &mut Store,
     alarms: &mut AlarmStore,
@@ -1673,6 +1893,81 @@ pub async fn execute_tool(
                 }
             }
         }
+        "phone_list_tools" => {
+            if !perms.phone {
+                json!({ "ok": false, "error": "phone_disabled" })
+            } else if let Some(cfg) = phone_mcp.filter(|c| !c.url.is_empty()) {
+                if let Some(b) = bridge {
+                    let _ = b
+                        .call(
+                            "pet_notify",
+                            &json!({ "status": "正在连接手机查看可用工具…", "act": "scroll-phone" }),
+                        )
+                        .await;
+                }
+                match call_phone_mcp(cfg, "tools/list", None).await {
+                    Ok(res) => {
+                        let tools: Vec<Value> = res["tools"]
+                            .as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .map(|t| {
+                                        json!({
+                                            "name": t["name"],
+                                            "description": t["description"],
+                                            "inputSchema": t["inputSchema"]
+                                        })
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        json!({ "ok": true, "count": tools.len(), "tools": tools })
+                    }
+                    Err(e) => json!({ "ok": false, "error": e }),
+                }
+            } else {
+                json!({ "ok": false, "error": "phone_mcp_not_configured" })
+            }
+        }
+        "phone_call" => {
+            if !perms.phone {
+                json!({ "ok": false, "error": "phone_disabled" })
+            } else if let Some(cfg) = phone_mcp.filter(|c| !c.url.is_empty()) {
+                let tool_name = args["name"].as_str().unwrap_or("").trim();
+                if tool_name.is_empty() {
+                    json!({ "ok": false, "error": "missing_phone_tool_name" })
+                } else {
+                    if let Some(b) = bridge {
+                        let _ = b
+                            .call(
+                                "pet_notify",
+                                &json!({
+                                    "status": format!("正在操控手机（{tool_name}）…"),
+                                    "act": "scroll-phone"
+                                }),
+                            )
+                            .await;
+                    }
+                    let tool_args = if args["arguments"].is_object() {
+                        args["arguments"].clone()
+                    } else {
+                        json!({})
+                    };
+                    match call_phone_mcp(
+                        cfg,
+                        "tools/call",
+                        Some(json!({ "name": tool_name, "arguments": tool_args })),
+                    )
+                    .await
+                    {
+                        Ok(res) => format_mcp_call_result(&res),
+                        Err(e) => json!({ "ok": false, "error": e }),
+                    }
+                }
+            } else {
+                json!({ "ok": false, "error": "phone_mcp_not_configured" })
+            }
+        }
         "cua_terminal" => {
             if !perms.terminal {
                 json!({ "ok": false, "error": "terminal_disabled" })
@@ -1816,6 +2111,7 @@ mod tests {
             screen_view: true,
             cua: true,
             terminal: true,
+            phone: true,
         };
         let casual = tool_definitions(true, false, auth_all, none);
         let c_names = names(&casual);
@@ -1824,8 +2120,9 @@ mod tests {
         assert!(!c_names.contains(&"pet_look_screen"));
         assert!(!c_names.contains(&"cua_click"));
         assert!(!c_names.contains(&"cua_terminal"));
+        assert!(!c_names.contains(&"phone_list_tools"));
 
-        // Mounting only `browser` exposes browser tools while keeping screen/cua/terminal unmounted
+        // Mounting only `browser` exposes browser tools while keeping screen/cua/terminal/phone unmounted
         let mut mounted = ToolPermissions::default();
         let res = mount_tool_groups(&json!({ "groups": ["browser"] }), auth_all, &mut mounted);
         assert_eq!(res["ok"], true);
@@ -1837,37 +2134,59 @@ mod tests {
         assert!(!b_names.contains(&"pet_look_screen"));
         assert!(!b_names.contains(&"cua_click"));
         assert!(!b_names.contains(&"cua_terminal"));
+        assert!(!b_names.contains(&"phone_list_tools"));
 
-        // Attempting to mount unauthorized CUA or terminal is denied
+        // Attempting to mount unauthorized CUA, terminal, or phone is denied
         let auth_browser_only = ToolPermissions {
             browser: true,
             screen_view: false,
             cua: false,
             terminal: false,
+            phone: false,
         };
         let mut m2 = ToolPermissions::default();
         let denied = mount_tool_groups(
-            &json!({ "groups": ["cua", "terminal"] }),
+            &json!({ "groups": ["cua", "terminal", "phone"] }),
             auth_browser_only,
             &mut m2,
         );
         assert_eq!(denied["ok"], false);
         assert!(!m2.cua);
         assert!(!m2.terminal);
+        assert!(!m2.phone);
 
-        // Background reflection never exposes cua or terminal even if mounted
+        // Background reflection never exposes cua, terminal, or phone even if mounted
         let bg_with_all = tool_definitions(true, true, auth_all, auth_all);
         let bg_all_names = names(&bg_with_all);
         assert!(!bg_all_names.contains(&"cua_click"));
         assert!(!bg_all_names.contains(&"cua_terminal"));
+        assert!(!bg_all_names.contains(&"phone_list_tools"));
 
-        // Mounting all authorized groups exposes screen/cua/terminal and removes `tools_mount`
+        // Mounting all authorized groups exposes screen/cua/terminal/phone and removes `tools_mount`
         let full = tool_definitions(true, false, auth_all, auth_all);
         let f_names = names(&full);
         assert!(f_names.contains(&"pet_look_screen"));
         assert!(f_names.contains(&"cua_click"));
         assert!(f_names.contains(&"cua_terminal"));
+        assert!(f_names.contains(&"phone_list_tools"));
+        assert!(f_names.contains(&"phone_call"));
         assert!(!f_names.contains(&"tools_mount"));
+    }
+
+    #[test]
+    fn phone_mcp_url_and_sse_response_parsing_work() {
+        assert!(validate_phone_mcp_url("http://127.0.0.1:18080/mcp").is_ok());
+        assert!(validate_phone_mcp_url("http://192.168.1.42:18080/mcp").is_ok());
+        assert!(validate_phone_mcp_url("https://phone.example.com/mcp").is_ok());
+        assert!(validate_phone_mcp_url("http://public.example.com/mcp").is_err());
+        assert!(validate_phone_mcp_url("file:///etc/passwd").is_err());
+
+        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"ok\"},{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"iVBORw==\"}]}}\n\n";
+        let env = parse_mcp_rpc_body(sse).unwrap();
+        let formatted = format_mcp_call_result(&env["result"]);
+        assert_eq!(formatted["ok"], true);
+        assert_eq!(formatted["output"], "ok");
+        assert_eq!(formatted["image_data_url"], "data:image/png;base64,iVBORw==");
     }
 
     #[tokio::test]
