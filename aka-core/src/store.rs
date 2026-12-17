@@ -57,7 +57,10 @@ impl Document {
 pub struct Store(Connection);
 
 fn db<T>(result: rusqlite::Result<T>) -> Result<T, &'static str> {
-    result.map_err(|_| "storage_error")
+    result.map_err(|e| {
+        eprintln!("[aka-core] storage_error: {e}");
+        "storage_error"
+    })
 }
 
 fn revision(conn: &Connection) -> Result<i64, &'static str> {
@@ -67,6 +70,8 @@ fn revision(conn: &Connection) -> Result<i64, &'static str> {
 impl Store {
     pub fn open(path: &Path) -> Result<Self, &'static str> {
         let mut conn = db(Connection::open(path))?;
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+        let _ = conn.pragma_update(None, "temp_store", "MEMORY");
         let tx = db(conn.transaction_with_behavior(TransactionBehavior::Immediate))?;
         let app: u32 = db(tx.query_row("PRAGMA application_id", [], |r| r.get(0)))?;
         let schema: u32 = db(tx.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
