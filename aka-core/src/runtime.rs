@@ -291,6 +291,7 @@ impl Runtime {
                     "projects": st.projects,
                     "seeds": st.seeds,
                     "discoveries": st.discoveries,
+                    "recentActions": st.recent_actions,
                     "lastConsolidatedAt": st.last_consolidated_at,
                 }))
             }
@@ -617,6 +618,7 @@ impl Runtime {
         let mut agent_steps: usize = 0;
         let mut reads = 0;
         let mut entry = None;
+        let mut turn_traces: Vec<(String, String)> = Vec::new();
         let reply = loop {
             // Hold JSON-shaped replies until we know whether they are private read requests.
             let mut held = String::new();
@@ -664,10 +666,14 @@ impl Runtime {
                         message = rx.recv(), if !eof => match message {
                             Some(msg) => {
                                 if self.accept(msg, Some(&job))? || (job.automatic && !self.queue.is_empty()) {
+                                    flush_recent_actions(&mut self.store, &turn_traces, now_local);
                                     return Err("cancelled");
                                 }
                             }
-                            None if job.automatic => return Err("cancelled"),
+                            None if job.automatic => {
+                                flush_recent_actions(&mut self.store, &turn_traces, now_local);
+                                return Err("cancelled");
+                            }
                             None => eof = true,
                         }
                     }
@@ -676,6 +682,7 @@ impl Runtime {
             if job.automatic {
                 while let Ok(msg) = rx.try_recv() {
                     if self.accept(msg, Some(&job))? || !self.queue.is_empty() {
+                        flush_recent_actions(&mut self.store, &turn_traces, now_local);
                         return Err("cancelled");
                     }
                 }
@@ -683,6 +690,7 @@ impl Runtime {
                 if policy.session != job.session
                     || policy.blocked(self.store.local_time(chrono::Utc::now())?)
                 {
+                    flush_recent_actions(&mut self.store, &turn_traces, now_local);
                     return Err("cancelled");
                 }
             }
@@ -781,8 +789,13 @@ impl Runtime {
                                     }
                                 }
                             } else {
-                                tool_images.push((call.name, img));
+                                tool_images.push((call.name.clone(), img));
                             }
+                        }
+                        if let Some(trace) =
+                            summarize_tool_trace(&call.name, &call.arguments, &output)
+                        {
+                            turn_traces.push(trace);
                         }
                         extra_messages.push(json!({
                             "role": "tool",
@@ -871,18 +884,24 @@ impl Runtime {
                         },
                         Some(context.revision),
                     )?;
+                    flush_recent_actions(&mut self.store, &turn_traces, now_local);
                     return Ok(json!({"action":"grow","saved":result["saved"]}));
                 }
-                Decision::Silent {} => return Ok(json!({"action":"silent"})),
+                Decision::Silent {} => {
+                    flush_recent_actions(&mut self.store, &turn_traces, now_local);
+                    return Ok(json!({"action":"silent"}));
+                }
                 Decision::Say { text } => {
                     let blocked = FrontierState::load(&self.store)
                         .ok()
                         .and_then(|(_, st)| st.proactive_blocked_at(now_local).map(|_| ()))
                         .is_some();
                     if blocked {
+                        flush_recent_actions(&mut self.store, &turn_traces, now_local);
                         return Ok(json!({"action":"silent","blockedByBoundary":true}));
                     }
                     if text.trim().is_empty() || text.len() > 4096 {
+                        flush_recent_actions(&mut self.store, &turn_traces, now_local);
                         return Err("invalid_reflection");
                     }
                     if history
@@ -892,6 +911,7 @@ impl Runtime {
                         .take(5)
                         .any(|t| t.reply.trim() == text.trim())
                     {
+                        flush_recent_actions(&mut self.store, &turn_traces, now_local);
                         return Ok(json!({"action":"silent"}));
                     }
                     text
@@ -905,6 +925,7 @@ impl Runtime {
                         },
                         Some(context.revision),
                     )?;
+                    flush_recent_actions(&mut self.store, &turn_traces, now_local);
                     return Ok(json!({"action":"remember","saved":result["saved"]}));
                 }
                 Decision::Plan { text } => {
@@ -916,6 +937,7 @@ impl Runtime {
                         },
                         Some(context.revision),
                     )?;
+                    flush_recent_actions(&mut self.store, &turn_traces, now_local);
                     return Ok(json!({"action":"plan","saved":result["saved"]}));
                 }
             }
@@ -973,6 +995,7 @@ impl Runtime {
         } else {
             response["revision"] = json!(self.dialogues.save(&job.session, &history)?);
         }
+        flush_recent_actions(&mut self.store, &turn_traces, now_local);
         if let Some(id) = delivery {
             response["deliveryId"] = json!(id);
         }
@@ -1054,6 +1077,138 @@ impl Runtime {
     }
 }
 
+fn is_traceable_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "web_fetch"
+            | "browser_open"
+            | "browser_snapshot"
+            | "browser_screenshot"
+            | "browser_click"
+            | "pet_look_screen"
+            | "pet_capture_window"
+            | "cua_terminal"
+            | "cua_focus"
+            | "phone_call"
+    )
+}
+
+fn compact_snippet(raw: &str, max_chars: usize) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn summarize_tool_trace(name: &str, args: &Value, output: &str) -> Option<(String, String)> {
+    if !is_traceable_tool(name) {
+        return None;
+    }
+    let meta: Value = serde_json::from_str(output).unwrap_or_else(|_| json!({}));
+    if meta["ok"].as_bool() == Some(false) {
+        let err = meta["error"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("failed");
+        let target = args["url"]
+            .as_str()
+            .or_else(|| args["name"].as_str())
+            .or_else(|| args["title"].as_str())
+            .or_else(|| args["command"].as_str())
+            .unwrap_or("");
+        let summary = if target.is_empty() {
+            format!("failed ({err})")
+        } else {
+            format!("{} -> failed ({err})", compact_snippet(target, 70))
+        };
+        return Some((name.to_owned(), summary));
+    }
+
+    let title = meta["title"]
+        .as_str()
+        .or_else(|| meta["window_title"].as_str())
+        .or_else(|| args["title"].as_str())
+        .map(|s| compact_snippet(s, 60))
+        .filter(|s| !s.is_empty());
+    let url = meta["url"]
+        .as_str()
+        .or_else(|| args["url"].as_str())
+        .map(|s| compact_snippet(s, 70))
+        .filter(|s| !s.is_empty());
+    let visual = meta["visual_analysis"]
+        .as_str()
+        .map(|s| compact_snippet(s, 95))
+        .filter(|s| !s.is_empty());
+
+    let summary = match name {
+        "phone_call" => {
+            let sub = args["name"].as_str().unwrap_or("call").trim();
+            let detail = visual.or_else(|| {
+                meta["output"]
+                    .as_str()
+                    .map(|s| compact_snippet(s, 95))
+                    .filter(|s| !s.is_empty())
+            });
+            match detail {
+                Some(d) => format!("{sub}: {d}"),
+                None => sub.to_owned(),
+            }
+        }
+        "cua_terminal" => {
+            let cmd = args["command"].as_str().unwrap_or("").trim();
+            compact_snippet(cmd, 110)
+        }
+        "pet_look_screen" | "pet_capture_window" => match (title, visual) {
+            (Some(t), Some(v)) => format!("{t} | {v}"),
+            (None, Some(v)) => v,
+            (Some(t), None) => t,
+            (None, None) => "captured".into(),
+        },
+        _ => {
+            let snippet = visual.or_else(|| {
+                meta["excerpt"]
+                    .as_str()
+                    .or_else(|| meta["text"].as_str())
+                    .or_else(|| meta["content"].as_str())
+                    .or_else(|| meta["output"].as_str())
+                    .map(|s| compact_snippet(s, 85))
+                    .filter(|s| !s.is_empty())
+            });
+            match (title, url, snippet) {
+                (Some(t), Some(u), _) => format!("{t} ({u})"),
+                (Some(t), None, Some(s)) => format!("{t} | {s}"),
+                (Some(t), None, None) => t,
+                (None, Some(u), Some(s)) => format!("{u} | {s}"),
+                (None, Some(u), None) => u,
+                (None, None, Some(s)) => s,
+                (None, None, None) => return None,
+            }
+        }
+    };
+    if summary.trim().is_empty() {
+        return None;
+    }
+    Some((name.to_owned(), summary))
+}
+
+fn flush_recent_actions(
+    store: &mut Store,
+    traces: &[(String, String)],
+    now: chrono::DateTime<chrono::FixedOffset>,
+) {
+    if traces.is_empty() {
+        return;
+    }
+    if let Ok((rev, mut st)) = FrontierState::load(store) {
+        for (tool, summary) in traces {
+            st.record_recent_action(tool, summary, now);
+        }
+        let _ = st.commit(store, rev);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1071,5 +1226,21 @@ mod tests {
         }
         timer.reset(false);
         assert_eq!(timer.multiplier, 1);
+    }
+
+    #[test]
+    fn summarize_tool_trace_captures_browsing_and_skips_internal_tools() {
+        assert!(summarize_tool_trace("tools_mount", &json!({}), "{}").is_none());
+        assert!(summarize_tool_trace("memory_remember", &json!({}), "{}").is_none());
+        let (tool, summary) = summarize_tool_trace(
+            "browser_open",
+            &json!({"url": "https://example.com/post/1"}),
+            &json!({"ok": true, "title": "原神讨论贴", "url": "https://example.com/post/1"})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(tool, "browser_open");
+        assert!(summary.contains("原神讨论贴"));
+        assert!(summary.contains("https://example.com/post/1"));
     }
 }

@@ -11,6 +11,18 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 pub const FRONTIER_KEY: &str = "workspace/ueca/frontier.json";
+pub const RECENT_ACTION_TTL_HOURS: i64 = 24;
+pub const RECENT_ACTION_MAX: usize = 10;
+
+/// Short-term episodic trace of recent external/exploration actions.
+/// Automatically expires after 24 hours and is capped to the most recent 10 entries.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentAction {
+    pub at: String,
+    pub tool: String,
+    pub summary: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -331,6 +343,8 @@ pub struct FrontierState {
     pub seeds: Vec<Seed>,
     #[serde(default)]
     pub discoveries: Vec<Discovery>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_actions: Vec<RecentAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_consolidated_at: Option<String>,
 }
@@ -348,6 +362,7 @@ impl Default for FrontierState {
             projects: Vec::new(),
             seeds: Vec::new(),
             discoveries: Vec::new(),
+            recent_actions: Vec::new(),
             last_consolidated_at: None,
         }
     }
@@ -952,9 +967,62 @@ impl FrontierState {
                 .unwrap_or(true)
         });
 
-        // 5. Decay transient affect smoothly
+        // 5. Prune expired short-term action traces (>24h) and cap to recent 10
+        self.prune_recent_actions(now);
+
+        // 6. Decay transient affect smoothly
         self.affect.decay_to(now);
         self.last_consolidated_at = Some(now.to_rfc3339());
+    }
+
+    pub fn prune_recent_actions(&mut self, now: DateTime<FixedOffset>) {
+        let ttl_secs = RECENT_ACTION_TTL_HOURS * 3600;
+        self.recent_actions.retain(|item| {
+            DateTime::parse_from_rfc3339(item.at.trim())
+                .map(|dt| {
+                    let age = now.timestamp() - dt.timestamp();
+                    age <= ttl_secs && age >= -3600
+                })
+                .unwrap_or(false)
+        });
+        if self.recent_actions.len() > RECENT_ACTION_MAX {
+            let drain = self.recent_actions.len() - RECENT_ACTION_MAX;
+            self.recent_actions.drain(0..drain);
+        }
+    }
+
+    pub fn record_recent_action(
+        &mut self,
+        tool: &str,
+        summary: &str,
+        now: DateTime<FixedOffset>,
+    ) {
+        let tool = tool.trim();
+        let summary_clean = summary
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if tool.is_empty() || summary_clean.is_empty() {
+            return;
+        }
+        let summary: String = summary_clean.chars().take(160).collect();
+        self.prune_recent_actions(now);
+        let at = now.to_rfc3339();
+        if let Some(last) = self.recent_actions.last_mut() {
+            if last.tool == tool && last.summary == summary {
+                last.at = at;
+                return;
+            }
+        }
+        self.recent_actions.push(RecentAction {
+            at,
+            tool: tool.to_owned(),
+            summary,
+        });
+        if self.recent_actions.len() > RECENT_ACTION_MAX {
+            let drain = self.recent_actions.len() - RECENT_ACTION_MAX;
+            self.recent_actions.drain(0..drain);
+        }
     }
 
     /// Compact context view injected into model prompts (omitting tombstoned/retracted/expired noise).
@@ -992,6 +1060,24 @@ impl FrontierState {
         let pending_seeds: Vec<&Seed> = self.seeds.iter().filter(|s| !s.explored).take(6).collect();
         let unshared_discoveries: Vec<&Discovery> =
             self.discoveries.iter().filter(|d| !d.shared).take(4).collect();
+        let ttl_secs = RECENT_ACTION_TTL_HOURS * 3600;
+        let recent_actions: Vec<&RecentAction> = self
+            .recent_actions
+            .iter()
+            .filter(|item| {
+                DateTime::parse_from_rfc3339(item.at.trim())
+                    .map(|dt| {
+                        let age = now.timestamp() - dt.timestamp();
+                        age <= ttl_secs && age >= -3600
+                    })
+                    .unwrap_or(false)
+            })
+            .rev()
+            .take(RECENT_ACTION_MAX)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
 
         json!({
             "affect": self.affect,
@@ -1009,6 +1095,7 @@ impl FrontierState {
             "projects": active_projects,
             "seeds": pending_seeds,
             "unsharedDiscoveries": unshared_discoveries,
+            "recentActions": recent_actions,
         })
     }
 }
@@ -1183,5 +1270,41 @@ mod tests {
         assert_eq!(retracted.certainty, Certainty::Retracted);
         let view = st.context_view(t0);
         assert!(view["lessons"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn recent_actions_persist_cap_at_max_and_expire_after_24h() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("aka.sqlite3");
+        let mut store = Store::open(&db_path).unwrap();
+        let offset = FixedOffset::east_opt(8 * 3600).unwrap();
+
+        let t0 = offset.with_ymd_and_hms(2026, 12, 17, 10, 0, 0).unwrap();
+        let (rev0, mut st) = FrontierState::load(&store).unwrap();
+        for i in 0..12 {
+            let ti = t0 + chrono::Duration::minutes(i);
+            st.record_recent_action("browser_open", &format!("post #{i}"), ti);
+        }
+        assert_eq!(st.recent_actions.len(), RECENT_ACTION_MAX);
+        assert_eq!(st.recent_actions.first().unwrap().summary, "post #2");
+        assert_eq!(st.recent_actions.last().unwrap().summary, "post #11");
+
+        let _rev1 = st.commit(&mut store, rev0).unwrap();
+        let (_, reloaded) = FrontierState::load(&store).unwrap();
+        assert_eq!(reloaded.recent_actions.len(), RECENT_ACTION_MAX);
+
+        // 12 hours later: still visible in context_view
+        let t12 = t0 + chrono::Duration::hours(12);
+        let view_12 = reloaded.context_view(t12);
+        assert_eq!(view_12["recentActions"].as_array().unwrap().len(), RECENT_ACTION_MAX);
+
+        // 25 hours later: expired in context_view and pruned on consolidate
+        let t25 = t0 + chrono::Duration::hours(25);
+        let view_25 = reloaded.context_view(t25);
+        assert!(view_25["recentActions"].as_array().unwrap().is_empty());
+
+        let mut pruned = reloaded;
+        pruned.consolidate(t25);
+        assert!(pruned.recent_actions.is_empty());
     }
 }
