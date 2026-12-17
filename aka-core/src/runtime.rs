@@ -52,6 +52,7 @@ enum Command {
         documents: Vec<Document>,
     },
     Runtime {},
+    Probe {},
     Chat(Input),
     Archive(crate::archive::Query),
     Memory(Action),
@@ -159,6 +160,7 @@ pub struct Runtime {
     permissions: ToolPermissions,
     alarms: AlarmStore,
     queue: VecDeque<Job>,
+    pending_probe: Option<u32>,
 }
 
 impl Runtime {
@@ -199,6 +201,7 @@ impl Runtime {
             permissions: ToolPermissions::from_env(),
             alarms: AlarmStore::open(dir),
             queue: VecDeque::new(),
+            pending_probe: None,
         })
     }
 
@@ -376,6 +379,10 @@ impl Runtime {
             match serde_json::from_value(req.command) {
                 Ok(Command::Archive(query)) => crate::archive::search(&self.directory, query),
                 Ok(Command::Status {}) => self.store.status(),
+                Ok(Command::Probe {}) => {
+                    self.pending_probe = Some(id);
+                    return Ok(false);
+                }
                 Ok(Command::Memory(action)) => self.mind.apply(&mut self.store, action, None),
                 Ok(Command::Inbox { ack }) => self.inbox(ack),
                 Ok(Command::Alarms { ack }) => {
@@ -994,6 +1001,14 @@ impl Runtime {
 
     pub async fn serve(&mut self, mut rx: mpsc::Receiver<Inbox>) -> Result<(), &'static str> {
         loop {
+            if let Some(id) = self.pending_probe.take() {
+                let result = match self.model.clone() {
+                    Ok(model) => Ok(model.probe().await),
+                    Err(code) => Err(code),
+                };
+                self.output.reply(Some(id), result)?;
+                continue;
+            }
             if let Some(job) = self.queue.pop_front() {
                 let id = job.id;
                 let result = self.turn(job, &mut rx).await;

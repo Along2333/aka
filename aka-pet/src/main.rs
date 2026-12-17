@@ -556,7 +556,7 @@ async fn test_model_config(
 
     tauri::async_runtime::spawn_blocking(move || {
         let start = Instant::now();
-        let (_client, profile, _) = connect_with(
+        let (mut client, profile, _) = connect_with(
             &root,
             &requested_profile,
             &url,
@@ -567,6 +567,14 @@ async fn test_model_config(
             "",
             &prompt,
         )?;
+        let probe = client.call(json!({"op":"probe"}))?;
+        if probe["ok"] != true {
+            let reason = probe["error"]
+                .as_str()
+                .unwrap_or("model_probe_failed")
+                .to_owned();
+            return Err(reason);
+        }
         Ok(json!({
             "ok": true,
             "profile": profile,

@@ -68,6 +68,7 @@ fn db<T>(result: rusqlite::Result<T>) -> Result<T, &'static str> {
 impl Dialogues {
     pub fn open(path: &Path) -> Result<Self, &'static str> {
         let mut conn = db(Connection::open(path))?;
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
         let tx = db(conn.transaction_with_behavior(TransactionBehavior::Immediate))?;
         let app: u32 = db(tx.query_row("PRAGMA application_id", [], |r| r.get(0)))?;
         let version: u32 = db(tx.query_row("PRAGMA user_version", [], |r| r.get(0)))?;

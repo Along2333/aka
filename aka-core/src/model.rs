@@ -118,6 +118,59 @@ impl Model {
         self.vision.is_some()
     }
 
+    pub async fn probe(&self) -> Value {
+        let payload = json!({
+            "model": self.name,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 1,
+            "stream": false
+        });
+        let mut request = self.client.post(self.url.clone()).json(&payload);
+        if let Some(key) = &self.key {
+            request = request.bearer_auth(key);
+        }
+        let response = match request.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = e.to_string();
+                return json!({
+                    "ok": false,
+                    "error": format!("{}: {msg}", transport(e))
+                });
+            }
+        };
+        let status = response.status().as_u16();
+        let bytes = match response.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                let msg = e.to_string();
+                return json!({
+                    "ok": false,
+                    "status": status,
+                    "error": format!("{}: {msg}", transport(e))
+                });
+            }
+        };
+        if (200..=299).contains(&status) {
+            return json!({
+                "ok": true,
+                "status": status,
+                "model": self.name
+            });
+        }
+        let snippet = String::from_utf8_lossy(&bytes);
+        let short: String = snippet.trim().chars().take(220).collect();
+        json!({
+            "ok": false,
+            "status": status,
+            "error": if short.is_empty() {
+                format!("http_{status}")
+            } else {
+                format!("http_{status}: {short}")
+            }
+        })
+    }
+
     pub async fn analyze_images(
         &self,
         images: &[String],
@@ -286,6 +339,8 @@ impl Model {
             return match response.status().as_u16() {
                 200..=299 => Self::read_reply(response, stream, false, emit).await,
                 401 | 403 => Err("model_auth_failed"),
+                402 => Err("model_insufficient_balance"),
+                404 => Err("model_endpoint_not_found"),
                 429 => Err("model_rate_limited"),
                 500..=599 => Err("model_unavailable"),
                 _ => Err("model_request_rejected"),
@@ -295,6 +350,8 @@ impl Model {
         match response.status().as_u16() {
             200..=299 => (),
             401 | 403 => return Err("model_auth_failed"),
+            402 => return Err("model_insufficient_balance"),
+            404 => return Err("model_endpoint_not_found"),
             429 => return Err("model_rate_limited"),
             500..=599 => return Err("model_unavailable"),
             _ => return Err("model_request_rejected"),

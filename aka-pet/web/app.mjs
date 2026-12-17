@@ -1135,7 +1135,7 @@ composer.onsubmit = async e => {
     actor.setActivity?.(ambientBrowserAct || null);
     speak(result);
     syncAffectEmbodiment();
-  } catch {
+  } catch (err) {
     actor.setActivity?.(ambientBrowserAct || null);
     setThinkingCloud(false);
     if (!input.value) input.value = text;
@@ -1144,7 +1144,8 @@ composer.onsubmit = async e => {
       renderComposerImages();
     }
     action('sad');
-    bubble(ui.error);
+    const code = String(err || '').trim();
+    bubble(code ? `${ui.error} (${code})` : ui.error);
   } finally {
     setThinkingCloud(false);
     motion.busy = false;
