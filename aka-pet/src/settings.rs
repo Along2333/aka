@@ -22,11 +22,20 @@ pub struct Settings {
     pub model_name: String,
     pub vision_url: String,
     pub vision_model: String,
+    pub asr_engine: String,
+    pub asr_hotkey: String,
+    pub asr_auto_send: bool,
+    pub asr_language: String,
+    pub asr_url: String,
+    pub asr_model: String,
+    pub asr_sherpa_bin: String,
+    pub asr_sherpa_model_dir: String,
     pub profile: String,
     pub system_prompt: String,
     pub remember_key: bool,
     pub encrypted_key: String,
     pub encrypted_vision_key: String,
+    pub encrypted_asr_key: String,
     pub last_pane: String,
 }
 
@@ -52,11 +61,20 @@ impl Default for Settings {
             model_name: String::new(),
             vision_url: String::new(),
             vision_model: String::new(),
+            asr_engine: "web".into(),
+            asr_hotkey: String::new(),
+            asr_auto_send: true,
+            asr_language: "auto".into(),
+            asr_url: String::new(),
+            asr_model: String::new(),
+            asr_sherpa_bin: String::new(),
+            asr_sherpa_model_dir: String::new(),
             profile: String::new(),
             system_prompt: String::new(),
             remember_key: false,
             encrypted_key: String::new(),
             encrypted_vision_key: String::new(),
+            encrypted_asr_key: String::new(),
             last_pane: "pet".into(),
         }
     }
@@ -88,6 +106,18 @@ impl Settings {
         if let Some(m) = v["visionModel"].as_str() {
             s.vision_model = m.trim().to_owned();
         }
+        if let Some(u) = v["asrUrl"].as_str() {
+            s.asr_url = u.trim().to_owned();
+        }
+        if let Some(m) = v["asrModel"].as_str() {
+            s.asr_model = m.trim().to_owned();
+        }
+        if let Some(b) = v["asrSherpaBin"].as_str() {
+            s.asr_sherpa_bin = b.trim().to_owned();
+        }
+        if let Some(d) = v["asrSherpaModelDir"].as_str() {
+            s.asr_sherpa_model_dir = d.trim().to_owned();
+        }
         if let Some(p) = v["profile"].as_str() {
             let trimmed = p.trim();
             if valid_profile(trimmed) {
@@ -105,6 +135,9 @@ impl Settings {
         }
         if let Some(k) = v["encryptedVisionKey"].as_str() {
             s.encrypted_vision_key = k.to_owned();
+        }
+        if let Some(k) = v["encryptedAsrKey"].as_str() {
+            s.encrypted_asr_key = k.to_owned();
         }
         if let Some(arr) = v["windowPos"].as_array() {
             if arr.len() == 2 {
@@ -186,6 +219,26 @@ impl Settings {
         if let Some(term) = v["allowTerminal"].as_bool() {
             self.allow_terminal = term;
         }
+        if let Some(eng) = v["asrEngine"].as_str() {
+            if matches!(eng, "web" | "api" | "sherpa" | "sapi") {
+                self.asr_engine = eng.to_owned();
+            }
+        }
+        if let Some(hk) = v["asrHotkey"].as_str() {
+            let trimmed = hk.trim();
+            if trimmed.is_empty() || crate::asr::parse_hotkey(trimmed).is_some() {
+                self.asr_hotkey = trimmed.to_owned();
+            }
+        }
+        if let Some(auto) = v["asrAutoSend"].as_bool() {
+            self.asr_auto_send = auto;
+        }
+        if let Some(lang) = v["asrLanguage"].as_str() {
+            let trimmed = lang.trim();
+            if trimmed == "auto" || (trimmed.len() == 2 && trimmed.chars().all(|c| c.is_ascii_alphabetic())) {
+                self.asr_language = trimmed.to_ascii_lowercase();
+            }
+        }
         if let Some(pane) = v["lastPane"].as_str() {
             if matches!(
                 pane,
@@ -221,11 +274,20 @@ impl Settings {
             "modelName": self.model_name,
             "visionUrl": self.vision_url,
             "visionModel": self.vision_model,
+            "asrEngine": self.asr_engine,
+            "asrHotkey": self.asr_hotkey,
+            "asrAutoSend": self.asr_auto_send,
+            "asrLanguage": self.asr_language,
+            "asrUrl": self.asr_url,
+            "asrModel": self.asr_model,
+            "asrSherpaBin": self.asr_sherpa_bin,
+            "asrSherpaModelDir": self.asr_sherpa_model_dir,
             "profile": self.profile,
             "systemPrompt": self.system_prompt,
             "rememberKey": self.remember_key,
             "encryptedKey": self.encrypted_key,
             "encryptedVisionKey": self.encrypted_vision_key,
+            "encryptedAsrKey": self.encrypted_asr_key,
             "lastPane": self.last_pane,
         });
         let text = serde_json::to_string_pretty(&body).map_err(|_| "serialize")?;
@@ -252,11 +314,20 @@ impl Settings {
             "modelName": self.model_name,
             "visionUrl": self.vision_url,
             "visionModel": self.vision_model,
+            "asrEngine": self.asr_engine,
+            "asrHotkey": self.asr_hotkey,
+            "asrAutoSend": self.asr_auto_send,
+            "asrLanguage": self.asr_language,
+            "asrUrl": self.asr_url,
+            "asrModel": self.asr_model,
+            "asrSherpaBin": self.asr_sherpa_bin,
+            "asrSherpaModelDir": self.asr_sherpa_model_dir,
             "profile": self.profile,
             "systemPrompt": self.system_prompt,
             "rememberKey": self.remember_key,
             "hasSavedKey": !self.encrypted_key.is_empty(),
             "hasSavedVisionKey": !self.encrypted_vision_key.is_empty(),
+            "hasSavedAsrKey": !self.encrypted_asr_key.is_empty(),
             "lastPane": self.last_pane,
         })
     }

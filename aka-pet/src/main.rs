@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod asr;
 mod browser;
 mod capture;
 mod cua;
@@ -50,6 +51,7 @@ struct AppState {
     settings: Mutex<Settings>,
     runtime_key: Mutex<String>,
     runtime_vision_key: Mutex<String>,
+    runtime_asr_key: Mutex<String>,
     core: Mutex<Option<Arc<Mutex<Client>>>>,
     info: Mutex<CoreInfo>,
     last_physics: Mutex<Option<PhysicsMemory>>,
@@ -230,6 +232,12 @@ fn build_state(root: PathBuf) -> AppState {
     } else {
         String::new()
     };
+    let asr_key = if cfg.remember_key && !cfg.encrypted_asr_key.is_empty() {
+        settings::decrypt_key(&cfg.encrypted_asr_key).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    asr::set_hotkey(&cfg.asr_hotkey);
 
     let resolved_profile = if url.is_empty() {
         cfg.profile.clone()
@@ -277,6 +285,7 @@ fn build_state(root: PathBuf) -> AppState {
         settings: Mutex::new(cfg),
         runtime_key: Mutex::new(key),
         runtime_vision_key: Mutex::new(vision_key),
+        runtime_asr_key: Mutex::new(asr_key),
         core: Mutex::new(core),
         info: Mutex::new(info),
         last_physics: Mutex::new(None),
@@ -289,6 +298,7 @@ fn current_payload(state: &AppState) -> Value {
     let info = state.info.lock().unwrap().clone();
     let has_runtime_key = !state.runtime_key.lock().unwrap().is_empty();
     let has_runtime_vision_key = !state.runtime_vision_key.lock().unwrap().is_empty();
+    let has_runtime_asr_key = !state.runtime_asr_key.lock().unwrap().is_empty();
     json!({
         "settings": cfg.to_public_json(),
         "configured": info.configured,
@@ -299,6 +309,7 @@ fn current_payload(state: &AppState) -> Value {
         "autonomySeconds": info.autonomy_seconds,
         "hasKey": has_runtime_key || !cfg.encrypted_key.is_empty(),
         "hasVisionKey": has_runtime_vision_key || !cfg.encrypted_vision_key.is_empty(),
+        "hasAsrKey": has_runtime_asr_key || !cfg.encrypted_asr_key.is_empty(),
     })
 }
 
@@ -405,6 +416,7 @@ fn update_settings(
         cfg.clone()
     };
     sync_core_permissions(&state, &updated);
+    asr::set_hotkey(&updated.asr_hotkey);
     desktop::set_pet_scale(updated.scale);
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.set_always_on_top(updated.always_on_top);
@@ -1382,6 +1394,123 @@ fn get_browser_visible() -> bool {
     browser::is_browser_visible()
 }
 
+#[tauri::command]
+fn save_asr_config(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    engine: String,
+    hotkey: String,
+    auto_send: bool,
+    language: String,
+    url: String,
+    model: String,
+    api_key: String,
+    sherpa_bin: String,
+    sherpa_model_dir: String,
+) -> Result<Value, String> {
+    let hk_trimmed = hotkey.trim().to_owned();
+    if !hk_trimmed.is_empty() && asr::parse_hotkey(&hk_trimmed).is_none() {
+        return Err("invalid_asr_hotkey".into());
+    }
+    let effective_key = if !api_key.is_empty() {
+        api_key
+    } else {
+        state.runtime_asr_key.lock().unwrap().clone()
+    };
+    {
+        let mut cfg = state.settings.lock().unwrap();
+        if matches!(engine.as_str(), "web" | "api" | "sherpa" | "sapi") {
+            cfg.asr_engine = engine;
+        }
+        cfg.asr_hotkey = hk_trimmed.clone();
+        cfg.asr_auto_send = auto_send;
+        let lang = language.trim().to_ascii_lowercase();
+        if lang == "auto" || (lang.len() == 2 && lang.chars().all(|c| c.is_ascii_alphabetic())) {
+            cfg.asr_language = lang;
+        }
+        cfg.asr_url = url.trim().to_owned();
+        cfg.asr_model = model.trim().to_owned();
+        cfg.asr_sherpa_bin = sherpa_bin.trim().to_owned();
+        cfg.asr_sherpa_model_dir = sherpa_model_dir.trim().to_owned();
+        cfg.encrypted_asr_key = if cfg.remember_key && !effective_key.is_empty() {
+            settings::encrypt_key(&effective_key)?
+        } else {
+            String::new()
+        };
+        cfg.save(&state.root)?;
+    }
+    *state.runtime_asr_key.lock().unwrap() = effective_key;
+    asr::set_hotkey(&hk_trimmed);
+    let payload = current_payload(&state);
+    let _ = app.emit("settings-changed", &payload);
+    Ok(payload)
+}
+
+#[tauri::command]
+async fn check_asr_engine(
+    state: tauri::State<'_, AppState>,
+    engine: String,
+    language: String,
+    url: String,
+    model: String,
+    api_key: String,
+    sherpa_bin: String,
+    sherpa_model_dir: String,
+) -> Result<Value, String> {
+    let effective_key = if !api_key.is_empty() {
+        api_key
+    } else {
+        state.runtime_asr_key.lock().unwrap().clone()
+    };
+    let cfg = asr::AsrConfig {
+        engine,
+        language,
+        url,
+        model,
+        api_key: effective_key,
+        sherpa_bin,
+        sherpa_model_dir,
+    };
+    tauri::async_runtime::spawn_blocking(move || asr::check_engine(&cfg))
+        .await
+        .map_err(|_| "worker".to_owned())
+}
+
+#[tauri::command]
+fn asr_start_recording() -> Result<(), String> {
+    asr::start_recording()
+}
+
+#[tauri::command]
+async fn asr_stop_and_transcribe(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    let cfg = {
+        let s = state.settings.lock().unwrap();
+        let key = state.runtime_asr_key.lock().unwrap().clone();
+        let effective_key = if !key.is_empty() {
+            key
+        } else if !s.asr_url.is_empty() && s.asr_url == s.model_url {
+            state.runtime_key.lock().unwrap().clone()
+        } else {
+            String::new()
+        };
+        asr::AsrConfig {
+            engine: s.asr_engine.clone(),
+            language: s.asr_language.clone(),
+            url: s.asr_url.clone(),
+            model: s.asr_model.clone(),
+            api_key: effective_key,
+            sherpa_bin: s.asr_sherpa_bin.clone(),
+            sherpa_model_dir: s.asr_sherpa_model_dir.clone(),
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let pcm = asr::stop_recording()?;
+        asr::transcribe_pcm(&pcm, &cfg)
+    })
+    .await
+    .map_err(|_| "worker".to_owned())?
+}
+
 fn main() {
     let root = env::current_exe().unwrap().parent().unwrap().to_path_buf();
     let profile = root.join("webview");
@@ -1443,9 +1572,14 @@ fn main() {
             forget_frontier_item,
             set_browser_visible,
             get_browser_visible,
+            save_asr_config,
+            check_asr_engine,
+            asr_start_recording,
+            asr_stop_and_transcribe,
         ])
         .setup(move |app| {
             browser::attach_app(app.handle().clone());
+            asr::start_hotkey_watcher(app.handle().clone());
             let window =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                     .data_directory(profile.clone())

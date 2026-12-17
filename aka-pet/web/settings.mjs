@@ -257,6 +257,23 @@ function renderState(payload) {
       ? '已保存多模态密钥，留空则沿用'
       : '输入多模态 API 密钥（同地址留空可复用主密钥）';
   }
+  if ($('#asrEngineSelect')) {
+    const eng = s.asrEngine || 'web';
+    $('#asrEngineSelect').value = eng;
+    syncAsrRows(eng);
+  }
+  if ($('#asrHotkeySelect')) $('#asrHotkeySelect').value = s.asrHotkey || '';
+  if ($('#asrAutoSendSwitch')) $('#asrAutoSendSwitch').setAttribute('aria-checked', String(s.asrAutoSend !== false));
+  if ($('#asrLangSelect')) $('#asrLangSelect').value = s.asrLanguage || 'auto';
+  if ($('#asrUrlInput')) $('#asrUrlInput').value = s.asrUrl || '';
+  if ($('#asrModelInput')) $('#asrModelInput').value = s.asrModel || '';
+  if ($('#asrSherpaBinInput')) $('#asrSherpaBinInput').value = s.asrSherpaBin || '';
+  if ($('#asrSherpaDirInput')) $('#asrSherpaDirInput').value = s.asrSherpaModelDir || '';
+  if ($('#asrKeyInput')) {
+    $('#asrKeyInput').placeholder = payload.hasAsrKey
+      ? '已保存转写密钥，留空则沿用'
+      : '输入转写 API 密钥（本机服务可留空）';
+  }
 
   const pill = $('#connStatus');
   if (payload.configured) {
@@ -539,6 +556,70 @@ $('#rememberKeySwitch').onclick = () => {
 };
 
 function setFeedback(text) { $('#modelFeedback').textContent = text; }
+
+function syncAsrRows(engine) {
+  $$('.asr-api-row').forEach(r => { r.hidden = engine !== 'api'; });
+  $$('.asr-sherpa-row').forEach(r => { r.hidden = engine !== 'sherpa'; });
+}
+if ($('#asrEngineSelect')) {
+  $('#asrEngineSelect').onchange = e => syncAsrRows(e.target.value);
+}
+if ($('#asrAutoSendSwitch')) {
+  $('#asrAutoSendSwitch').onclick = () => {
+    const next = $('#asrAutoSendSwitch').getAttribute('aria-checked') !== 'true';
+    $('#asrAutoSendSwitch').setAttribute('aria-checked', String(next));
+  };
+}
+if ($('#checkAsrBtn')) {
+  $('#checkAsrBtn').onclick = async () => {
+    const fb = $('#asrFeedback');
+    $('#checkAsrBtn').disabled = true;
+    fb.textContent = '正在检测语音引擎…';
+    try {
+      const res = await invoke('check_asr_engine', {
+        engine: $('#asrEngineSelect').value,
+        language: $('#asrLangSelect').value,
+        url: $('#asrUrlInput')?.value.trim() || '',
+        model: $('#asrModelInput')?.value.trim() || '',
+        apiKey: $('#asrKeyInput')?.value || '',
+        sherpaBin: $('#asrSherpaBinInput')?.value.trim() || '',
+        sherpaModelDir: $('#asrSherpaDirInput')?.value.trim() || '',
+      });
+      fb.textContent = res.ok ? (res.detail || '语音引擎已就绪') : `检测未通过：${res.error || '配置不完整'}`;
+    } catch (err) {
+      fb.textContent = `检测失败：${err}`;
+    } finally {
+      $('#checkAsrBtn').disabled = false;
+    }
+  };
+}
+if ($('#saveAsrBtn')) {
+  $('#saveAsrBtn').onclick = async () => {
+    const fb = $('#asrFeedback');
+    $('#saveAsrBtn').disabled = true;
+    fb.textContent = '正在保存语音配置…';
+    try {
+      const payload = await invoke('save_asr_config', {
+        engine: $('#asrEngineSelect').value,
+        hotkey: $('#asrHotkeySelect').value,
+        autoSend: $('#asrAutoSendSwitch').getAttribute('aria-checked') === 'true',
+        language: $('#asrLangSelect').value,
+        url: $('#asrUrlInput')?.value.trim() || '',
+        model: $('#asrModelInput')?.value.trim() || '',
+        apiKey: $('#asrKeyInput')?.value || '',
+        sherpaBin: $('#asrSherpaBinInput')?.value.trim() || '',
+        sherpaModelDir: $('#asrSherpaDirInput')?.value.trim() || '',
+      });
+      if ($('#asrKeyInput')) $('#asrKeyInput').value = '';
+      renderState(payload);
+      fb.textContent = '语音配置已保存并立即生效';
+    } catch (err) {
+      fb.textContent = `保存失败：${err}`;
+    } finally {
+      $('#saveAsrBtn').disabled = false;
+    }
+  };
+}
 
 $('#testConnBtn').onclick = async () => {
   const url = $('#urlInput').value.trim();

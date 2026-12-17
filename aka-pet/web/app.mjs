@@ -34,6 +34,10 @@ const emojiPop = $('#emoji-pop');
 let pendingImages = [];
 let voiceRec = null;
 let voiceActive = false;
+let nativeRecording = false;
+let asrEngine = 'web';
+let asrAutoSend = true;
+let asrLang = 'auto';
 
 function applyUiLabels() {
   for (const button of document.querySelectorAll('button')) {
@@ -140,26 +144,21 @@ function stopVoice() {
   try { voiceRec?.stop(); } catch {}
 }
 
-micBtn?.addEventListener('click', () => {
-  if (voiceActive) {
-    stopVoice();
-    return;
-  }
+function startWebVoice(autoSendOnEnd = false) {
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRec) {
-    bubble('当前系统环境不支持内置语音识别，请直接打字输入。');
+    bubble('当前系统环境不支持内置语音识别，可在「模型与连接」切换离线或独立转写 API。');
     return;
   }
-  // Interrupt current speech bubble when user starts speaking
   clearSpeech();
   const rec = new SpeechRec();
-  rec.lang = navigator.language || 'zh-CN';
+  rec.lang = asrLang && asrLang !== 'auto' ? asrLang : (navigator.language || 'zh-CN');
   rec.interimResults = true;
   rec.continuous = false;
   const baseText = input.value ? input.value + ' ' : '';
   voiceRec = rec;
   voiceActive = true;
-  micBtn.setAttribute('aria-pressed', 'true');
+  micBtn?.setAttribute('aria-pressed', 'true');
   bubble('正在听你说…', { sticky: true });
   rec.onresult = ev => {
     let transcript = '';
@@ -175,10 +174,16 @@ micBtn?.addEventListener('click', () => {
     else bubble('语音识别未成功，请重试或直接打字。');
   };
   rec.onend = () => {
-    const hadText = Boolean(input.value.trim());
+    const finalText = input.value.trim();
     stopVoice();
     if ($('#reply')?.textContent === translateText(uiLang, '正在听你说…')) bubble('');
-    if (hadText) input.focus();
+    if (finalText) {
+      if (autoSendOnEnd && configured && !motion.busy) {
+        composer.requestSubmit();
+      } else {
+        input.focus();
+      }
+    }
   };
   try {
     rec.start();
@@ -186,6 +191,78 @@ micBtn?.addEventListener('click', () => {
     stopVoice();
     bubble('无法启动麦克风语音识别。');
   }
+}
+
+async function startNativeVoice(fromHotkey = false) {
+  if (nativeRecording || motion.busy) return;
+  if (!motion.awake) sleep(false);
+  clearSpeech();
+  clearIdleHold();
+  nativeRecording = true;
+  voiceActive = true;
+  micBtn?.setAttribute('aria-pressed', 'true');
+  action('curious');
+  bubble(fromHotkey ? '正在聆听（松开结束）…' : '正在录音，再点一次结束…', { sticky: true });
+  try {
+    await invoke('asr_start_recording');
+  } catch (err) {
+    nativeRecording = false;
+    voiceActive = false;
+    micBtn?.setAttribute('aria-pressed', 'false');
+    bubble(`无法启动麦克风录音（${err}）`);
+  }
+}
+
+async function finishNativeVoice(autoSend = false) {
+  if (!nativeRecording) return;
+  nativeRecording = false;
+  voiceActive = false;
+  micBtn?.setAttribute('aria-pressed', 'false');
+  bubble('正在识别语音…', { sticky: true });
+  try {
+    const res = await invoke('asr_stop_and_transcribe');
+    const text = String(res?.text || '').trim();
+    if (!text) {
+      bubble(res?.tooShort ? '' : '未识别到有效语音，请重试。');
+      return;
+    }
+    bubble('');
+    if (autoSend && configured && !motion.busy) {
+      input.value = text;
+      autoSizeInput();
+      composer.requestSubmit();
+    } else {
+      const base = input.value.trim();
+      input.value = base ? `${base} ${text}` : text;
+      autoSizeInput();
+      if (composer.hidden) {
+        composing = true;
+        composer.hidden = false;
+        document.body.classList.add('is-composing');
+        dock.classList.remove('is-visible');
+        actor.setListening?.(true);
+      }
+      input.focus();
+    }
+  } catch (err) {
+    bubble(`语音识别失败：${err}`);
+  }
+}
+
+micBtn?.addEventListener('click', () => {
+  if (asrEngine !== 'web') {
+    if (nativeRecording) {
+      finishNativeVoice(false);
+    } else {
+      startNativeVoice(false);
+    }
+    return;
+  }
+  if (voiceActive) {
+    stopVoice();
+    return;
+  }
+  startWebVoice(false);
 });
 imageFileInput?.addEventListener('change', async () => {
   const files = Array.from(imageFileInput.files || []);
@@ -707,6 +784,9 @@ function applySettings(payload) {
   }
   const s = payload.settings;
   if (!s) return;
+  if (s.asrEngine) asrEngine = s.asrEngine;
+  asrAutoSend = s.asrAutoSend !== false;
+  if (s.asrLanguage) asrLang = s.asrLanguage;
   const nextLanguage = typeof s.uiLanguage === 'string' ? s.uiLanguage : 'auto';
   if (!domI18n) {
     domI18n = startDomI18n(nextLanguage);
@@ -1299,6 +1379,31 @@ try {
   await listen('pet-ask', e => {
     if (e.payload && typeof e.payload === 'object') {
       showPetAsk(e.payload);
+    }
+  });
+  await listen('asr-hotkey', e => {
+    const phase = e.payload?.phase;
+    if (phase === 'down') {
+      if (asrEngine === 'web') {
+        if (!voiceActive) {
+          if (composer.hidden) {
+            composing = true;
+            composer.hidden = false;
+            document.body.classList.add('is-composing');
+            dock.classList.remove('is-visible');
+            actor.setListening?.(true);
+          }
+          startWebVoice(asrAutoSend);
+        }
+      } else {
+        startNativeVoice(true);
+      }
+    } else if (phase === 'up') {
+      if (asrEngine === 'web') {
+        if (voiceActive) stopVoice();
+      } else if (nativeRecording) {
+        finishNativeVoice(asrAutoSend);
+      }
     }
   });
   await listen('pet-command', e => {

@@ -291,6 +291,91 @@
           </div>
         </div>
 
+        <p class="section-label">语音识别与按住说话（ASR · 离线本地 / 独立转写 API）</p>
+        <div class="group">
+          <div class="row">
+            <div class="row-main">
+              <label class="row-title" for="asrEngineSelect">语音识别引擎</label>
+              <div class="row-sub">支持浏览器语音、独立 Whisper 转写 API、离线 Sherpa-ONNX 或 Windows SAPI</div>
+            </div>
+            <select class="select-field" id="asrEngineSelect" aria-label="语音识别引擎">
+              <option value="web">浏览器语音（Web Speech）</option>
+              <option value="api">独立转写 API（Whisper 兼容）</option>
+              <option value="sherpa">本地离线（Sherpa-ONNX）</option>
+              <option value="sapi">系统离线（Windows SAPI）</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <label class="row-title" for="asrHotkeySelect">全局按住说话热键</label>
+              <div class="row-sub">任意桌面窗口按住说话、松开自动识别（双击类热键为轻点一次后按住第二次）</div>
+            </div>
+            <select class="select-field" id="asrHotkeySelect" aria-label="全局按住说话热键">
+              <option value="">关闭</option>
+              <option value="RightAlt">右 Alt（按住）</option>
+              <option value="LeftAlt*2">双击左 Alt（按住）</option>
+              <option value="RightCtrl">右 Ctrl（按住）</option>
+              <option value="F8">F8（按住）</option>
+              <option value="Mouse4">鼠标侧键 4（按住）</option>
+              <option value="Ctrl+Space">Ctrl + Space（按住）</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">松开热键后自动发送</div>
+              <div class="row-sub">关闭时识别结果先填入输入框，确认后再手动发送</div>
+            </div>
+            <button class="switch" id="asrAutoSendSwitch" type="button" role="switch" aria-checked="true" aria-label="松开热键后自动发送"></button>
+          </div>
+          <div class="row">
+            <div class="row-main"><label class="row-title" for="asrLangSelect">识别语言</label></div>
+            <select class="select-field" id="asrLangSelect" aria-label="识别语言">
+              <option value="auto">自动检测</option>
+              <option value="zh">中文（zh）</option>
+              <option value="en">English（en）</option>
+              <option value="ja">日本語（ja）</option>
+              <option value="ko">한국어（ko）</option>
+            </select>
+          </div>
+          <div class="row asr-api-row" hidden>
+            <div class="row-main">
+              <label class="row-title" for="asrUrlInput">转写服务地址</label>
+              <div class="row-sub">OpenAI 兼容地址，自动补全 /audio/transcriptions（支持 HTTPS 或本机回环）</div>
+            </div>
+            <input class="text-field" id="asrUrlInput" type="url" placeholder="例如：https://api.example.com/v1">
+          </div>
+          <div class="row asr-api-row" hidden>
+            <div class="row-main"><label class="row-title" for="asrModelInput">转写模型 ID</label></div>
+            <input class="text-field" id="asrModelInput" type="text" placeholder="例如：whisper-1 / FunAudioLLM/SenseVoiceSmall">
+          </div>
+          <div class="row asr-api-row" hidden>
+            <div class="row-main">
+              <label class="row-title" for="asrKeyInput">转写 API 密钥</label>
+              <div class="row-sub">勾选记住密钥时一并本机 DPAPI 加密保存</div>
+            </div>
+            <input class="text-field" id="asrKeyInput" type="password" autocomplete="off" placeholder="输入转写 API 密钥">
+          </div>
+          <div class="row asr-sherpa-row" hidden>
+            <div class="row-main">
+              <label class="row-title" for="asrSherpaBinInput">Sherpa-ONNX 程序路径</label>
+              <div class="row-sub">本地 sherpa-onnx-offline.exe 的绝对路径</div>
+            </div>
+            <input class="text-field" id="asrSherpaBinInput" type="text" placeholder="例如：D:\tools\sherpa-onnx\sherpa-onnx-offline.exe">
+          </div>
+          <div class="row asr-sherpa-row" hidden>
+            <div class="row-main">
+              <label class="row-title" for="asrSherpaDirInput">Sherpa 模型目录</label>
+              <div class="row-sub">自动识别目录内的 SenseVoice / Whisper / Paraformer ONNX 模型与 tokens.txt</div>
+            </div>
+            <input class="text-field" id="asrSherpaDirInput" type="text" placeholder="例如：D:\models\sherpa-onnx-sense-voice-zh-en-ja-ko-yue">
+          </div>
+        </div>
+        <div class="action-bar" style="margin-bottom:14px">
+          <span class="inline-feedback" id="asrFeedback" role="status"></span>
+          <button class="btn btn--secondary" id="checkAsrBtn" type="button">检测语音引擎</button>
+          <button class="btn btn--tinted" id="saveAsrBtn" type="button">保存语音配置</button>
+        </div>
+
         <p class="section-label">附加角色指令（可选）</p>
         <div class="group">
           <div class="row row-block">
