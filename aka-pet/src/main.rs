@@ -52,7 +52,6 @@ struct AppState {
     runtime_key: Mutex<String>,
     runtime_vision_key: Mutex<String>,
     runtime_asr_key: Mutex<String>,
-    runtime_phone_token: Mutex<String>,
     core: Mutex<Option<Arc<Mutex<Client>>>>,
     info: Mutex<CoreInfo>,
     last_physics: Mutex<Option<PhysicsMemory>>,
@@ -150,7 +149,7 @@ fn connect_with(
     }
 }
 
-fn sync_permissions_env(cfg: &Settings, phone_token: &str) {
+fn sync_permissions_env(cfg: &Settings) {
     env::set_var("AKA_ALLOW_BROWSER", if cfg.allow_browser { "1" } else { "0" });
     env::set_var(
         "AKA_ALLOW_SCREEN_VIEW",
@@ -161,9 +160,6 @@ fn sync_permissions_env(cfg: &Settings, phone_token: &str) {
         "AKA_ALLOW_TERMINAL",
         if cfg.allow_terminal { "1" } else { "0" },
     );
-    env::set_var("AKA_ALLOW_PHONE", if cfg.allow_phone { "1" } else { "0" });
-    env::set_var("AKA_PHONE_MCP_URL", cfg.phone_mcp_url.trim());
-    env::set_var("AKA_PHONE_MCP_TOKEN", phone_token.trim());
     browser::set_tool_permissions(
         cfg.allow_browser,
         cfg.allow_screen_view,
@@ -173,15 +169,12 @@ fn sync_permissions_env(cfg: &Settings, phone_token: &str) {
 }
 
 fn sync_core_permissions(state: &AppState, cfg: &Settings) {
-    let phone_token = state.runtime_phone_token.lock().unwrap().clone();
-    sync_permissions_env(cfg, &phone_token);
+    sync_permissions_env(cfg);
     if let Some(client) = state.core.lock().unwrap().clone() {
         let browser = cfg.allow_browser;
         let screen_view = cfg.allow_screen_view;
         let cua = cfg.allow_cua;
         let terminal = cfg.allow_terminal;
-        let phone = cfg.allow_phone;
-        let phone_url = cfg.phone_mcp_url.clone();
         std::thread::spawn(move || {
             if let Ok(mut core) = client.lock() {
                 let _ = core.call(json!({
@@ -189,10 +182,7 @@ fn sync_core_permissions(state: &AppState, cfg: &Settings) {
                     "browser": browser,
                     "screen_view": screen_view,
                     "cua": cua,
-                    "terminal": terminal,
-                    "phone": phone,
-                    "phone_url": phone_url,
-                    "phone_token": phone_token
+                    "terminal": terminal
                 }));
             }
         });
@@ -201,12 +191,7 @@ fn sync_core_permissions(state: &AppState, cfg: &Settings) {
 
 fn build_state(root: PathBuf) -> AppState {
     let mut cfg = Settings::load(&root);
-    let phone_token = if cfg.remember_key && !cfg.encrypted_phone_token.is_empty() {
-        settings::decrypt_key(&cfg.encrypted_phone_token).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    sync_permissions_env(&cfg, &phone_token);
+    sync_permissions_env(&cfg);
     let env_url = env::var("AKA_MODEL_URL")
         .ok()
         .map(|s| s.trim().to_owned())
@@ -301,7 +286,6 @@ fn build_state(root: PathBuf) -> AppState {
         runtime_key: Mutex::new(key),
         runtime_vision_key: Mutex::new(vision_key),
         runtime_asr_key: Mutex::new(asr_key),
-        runtime_phone_token: Mutex::new(phone_token),
         core: Mutex::new(core),
         info: Mutex::new(info),
         last_physics: Mutex::new(None),
@@ -315,7 +299,6 @@ fn current_payload(state: &AppState) -> Value {
     let has_runtime_key = !state.runtime_key.lock().unwrap().is_empty();
     let has_runtime_vision_key = !state.runtime_vision_key.lock().unwrap().is_empty();
     let has_runtime_asr_key = !state.runtime_asr_key.lock().unwrap().is_empty();
-    let has_runtime_phone_token = !state.runtime_phone_token.lock().unwrap().is_empty();
     json!({
         "settings": cfg.to_public_json(),
         "configured": info.configured,
@@ -327,7 +310,6 @@ fn current_payload(state: &AppState) -> Value {
         "hasKey": has_runtime_key || !cfg.encrypted_key.is_empty(),
         "hasVisionKey": has_runtime_vision_key || !cfg.encrypted_vision_key.is_empty(),
         "hasAsrKey": has_runtime_asr_key || !cfg.encrypted_asr_key.is_empty(),
-        "hasPhoneToken": has_runtime_phone_token || !cfg.encrypted_phone_token.is_empty(),
     })
 }
 
@@ -1563,173 +1545,6 @@ async fn asr_stop_and_transcribe(state: tauri::State<'_, AppState>) -> Result<Va
     .map_err(|_| "worker".to_owned())?
 }
 
-#[tauri::command]
-fn save_phone_config(
-    app: AppHandle,
-    state: tauri::State<AppState>,
-    enabled: bool,
-    url: String,
-    token: String,
-) -> Result<Value, String> {
-    let trimmed_url = url.trim().to_owned();
-    let effective_token = if !token.is_empty() {
-        token
-    } else {
-        state.runtime_phone_token.lock().unwrap().clone()
-    };
-    let updated = {
-        let mut cfg = state.settings.lock().unwrap();
-        cfg.allow_phone = enabled;
-        cfg.phone_mcp_url = trimmed_url;
-        cfg.encrypted_phone_token = if cfg.remember_key && !effective_token.is_empty() {
-            settings::encrypt_key(&effective_token)?
-        } else {
-            String::new()
-        };
-        cfg.save(&state.root)?;
-        cfg.clone()
-    };
-    *state.runtime_phone_token.lock().unwrap() = effective_token;
-    sync_core_permissions(&state, &updated);
-    let payload = current_payload(&state);
-    let _ = app.emit("settings-changed", &payload);
-    Ok(payload)
-}
-
-#[tauri::command]
-async fn test_phone_mcp(
-    state: tauri::State<'_, AppState>,
-    url: String,
-    token: String,
-) -> Result<Value, String> {
-    let trimmed_url = url.trim().to_owned();
-    if trimmed_url.is_empty() {
-        return Err("missing_phone_mcp_url".into());
-    }
-    let effective_token = if !token.is_empty() {
-        token
-    } else {
-        state.runtime_phone_token.lock().unwrap().clone()
-    };
-    tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
-        use std::io::Write;
-        use std::process::Stdio;
-        let started = Instant::now();
-        let mut curl_cfg = String::new();
-        if !effective_token.trim().is_empty() {
-            let escaped = effective_token
-                .trim()
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"");
-            curl_cfg.push_str(&format!("header = \"Authorization: Bearer {escaped}\"\n"));
-        }
-        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
-        let mut cmd = Command::new("curl");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        cmd.args([
-            "-sS",
-            "--noproxy",
-            "*",
-            "--max-time",
-            "8",
-            "-w",
-            "\n%{http_code}",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "-H",
-            "Accept: application/json, text/event-stream",
-            "-K",
-            "-",
-            "-d",
-            body,
-            &trimmed_url,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("curl_spawn_failed: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(curl_cfg.as_bytes());
-        }
-        let output = child
-            .wait_with_output()
-            .map_err(|e| format!("curl_wait_failed: {e}"))?;
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            return Err(if err.is_empty() {
-                "phone_mcp_unreachable".into()
-            } else {
-                format!(
-                    "phone_mcp_unreachable: {}",
-                    err.chars().take(160).collect::<String>()
-                )
-            });
-        }
-        let raw = String::from_utf8_lossy(&output.stdout);
-        let (resp_body, code_str) = raw.rsplit_once('\n').unwrap_or((raw.as_ref(), "0"));
-        let status: u16 = code_str.trim().parse().unwrap_or(0);
-        if !(200..=299).contains(&status) {
-            let short: String = resp_body.trim().chars().take(160).collect();
-            return Err(format!("phone_mcp_http_{status}: {short}"));
-        }
-        let trimmed = resp_body.trim();
-        let envelope: Value = if trimmed.starts_with('{') {
-            serde_json::from_str(trimmed).map_err(|_| "mcp_invalid_json".to_owned())?
-        } else {
-            let mut found = None;
-            let mut buf = String::new();
-            for line in trimmed.lines() {
-                let l = line.trim_end_matches('\r');
-                if let Some(rest) = l.strip_prefix("data:") {
-                    if !buf.is_empty() {
-                        buf.push('\n');
-                    }
-                    buf.push_str(rest.trim_start());
-                } else if l.is_empty() && !buf.is_empty() {
-                    if let Ok(v) = serde_json::from_str::<Value>(&buf) {
-                        found = Some(v);
-                    }
-                    buf.clear();
-                }
-            }
-            if !buf.is_empty() {
-                if let Ok(v) = serde_json::from_str::<Value>(&buf) {
-                    found = Some(v);
-                }
-            }
-            found.ok_or_else(|| "mcp_invalid_sse".to_owned())?
-        };
-        if let Some(err) = envelope.get("error").filter(|v| !v.is_null()) {
-            let msg = err["message"].as_str().unwrap_or("mcp_rpc_error");
-            return Err(format!("mcp_error: {msg}"));
-        }
-        let names: Vec<String> = envelope["result"]["tools"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|t| t["name"].as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(json!({
-            "ok": true,
-            "count": names.len(),
-            "tools": names,
-            "elapsedMs": started.elapsed().as_millis() as u64,
-        }))
-    })
-    .await
-    .map_err(|_| "worker".to_owned())?
-}
-
 fn main() {
     let root = env::current_exe().unwrap().parent().unwrap().to_path_buf();
     let profile = root.join("webview");
@@ -1741,8 +1556,7 @@ fn main() {
     }
     let state = build_state(root.clone());
     let initial_cfg = state.settings.lock().unwrap().clone();
-    let initial_phone_token = state.runtime_phone_token.lock().unwrap().clone();
-    sync_permissions_env(&initial_cfg, &initial_phone_token);
+    sync_permissions_env(&initial_cfg);
     desktop::set_pet_scale(initial_cfg.scale);
     tauri::Builder::default()
         .manage(state)
@@ -1800,8 +1614,6 @@ fn main() {
             check_asr_engine,
             asr_start_recording,
             asr_stop_and_transcribe,
-            save_phone_config,
-            test_phone_mcp,
         ])
         .setup(move |app| {
             browser::attach_app(app.handle().clone());

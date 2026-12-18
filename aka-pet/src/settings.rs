@@ -17,8 +17,6 @@ pub struct Settings {
     pub allow_screen_view: bool,
     pub allow_cua: bool,
     pub allow_terminal: bool,
-    pub allow_phone: bool,
-    pub phone_mcp_url: String,
     pub window_pos: Option<[i32; 2]>,
     pub model_url: String,
     pub model_name: String,
@@ -38,7 +36,6 @@ pub struct Settings {
     pub encrypted_key: String,
     pub encrypted_vision_key: String,
     pub encrypted_asr_key: String,
-    pub encrypted_phone_token: String,
     pub last_pane: String,
 }
 
@@ -59,8 +56,6 @@ impl Default for Settings {
             allow_screen_view: false,
             allow_cua: false,
             allow_terminal: false,
-            allow_phone: false,
-            phone_mcp_url: String::new(),
             window_pos: None,
             model_url: String::new(),
             model_name: String::new(),
@@ -80,7 +75,6 @@ impl Default for Settings {
             encrypted_key: String::new(),
             encrypted_vision_key: String::new(),
             encrypted_asr_key: String::new(),
-            encrypted_phone_token: String::new(),
             last_pane: "pet".into(),
         }
     }
@@ -124,9 +118,6 @@ impl Settings {
         if let Some(d) = v["asrSherpaModelDir"].as_str() {
             s.asr_sherpa_model_dir = d.trim().to_owned();
         }
-        if let Some(u) = v["phoneMcpUrl"].as_str() {
-            s.phone_mcp_url = u.trim().to_owned();
-        }
         if let Some(p) = v["profile"].as_str() {
             let trimmed = p.trim();
             if valid_profile(trimmed) {
@@ -147,9 +138,6 @@ impl Settings {
         }
         if let Some(k) = v["encryptedAsrKey"].as_str() {
             s.encrypted_asr_key = k.to_owned();
-        }
-        if let Some(k) = v["encryptedPhoneToken"].as_str() {
-            s.encrypted_phone_token = k.to_owned();
         }
         if let Some(arr) = v["windowPos"].as_array() {
             if arr.len() == 2 {
@@ -231,9 +219,6 @@ impl Settings {
         if let Some(term) = v["allowTerminal"].as_bool() {
             self.allow_terminal = term;
         }
-        if let Some(ph) = v["allowPhone"].as_bool() {
-            self.allow_phone = ph;
-        }
         if let Some(eng) = v["asrEngine"].as_str() {
             if matches!(eng, "web" | "api" | "sherpa" | "sapi") {
                 self.asr_engine = eng.to_owned();
@@ -284,8 +269,6 @@ impl Settings {
             "allowScreenView": self.allow_screen_view,
             "allowCua": self.allow_cua,
             "allowTerminal": self.allow_terminal,
-            "allowPhone": self.allow_phone,
-            "phoneMcpUrl": self.phone_mcp_url,
             "windowPos": self.window_pos,
             "modelUrl": self.model_url,
             "modelName": self.model_name,
@@ -305,7 +288,6 @@ impl Settings {
             "encryptedKey": self.encrypted_key,
             "encryptedVisionKey": self.encrypted_vision_key,
             "encryptedAsrKey": self.encrypted_asr_key,
-            "encryptedPhoneToken": self.encrypted_phone_token,
             "lastPane": self.last_pane,
         });
         let text = serde_json::to_string_pretty(&body).map_err(|_| "serialize")?;
@@ -328,8 +310,6 @@ impl Settings {
             "allowScreenView": self.allow_screen_view,
             "allowCua": self.allow_cua,
             "allowTerminal": self.allow_terminal,
-            "allowPhone": self.allow_phone,
-            "phoneMcpUrl": self.phone_mcp_url,
             "modelUrl": self.model_url,
             "modelName": self.model_name,
             "visionUrl": self.vision_url,
@@ -348,7 +328,6 @@ impl Settings {
             "hasSavedKey": !self.encrypted_key.is_empty(),
             "hasSavedVisionKey": !self.encrypted_vision_key.is_empty(),
             "hasSavedAsrKey": !self.encrypted_asr_key.is_empty(),
-            "hasSavedPhoneToken": !self.encrypted_phone_token.is_empty(),
             "lastPane": self.last_pane,
         })
     }

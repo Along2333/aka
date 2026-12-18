@@ -274,13 +274,6 @@ function renderState(payload) {
   if ($('#screenViewSwitch')) $('#screenViewSwitch').setAttribute('aria-checked', String(Boolean(s.allowScreenView)));
   if ($('#cuaSwitch')) $('#cuaSwitch').setAttribute('aria-checked', String(Boolean(s.allowCua)));
   if ($('#terminalSwitch')) $('#terminalSwitch').setAttribute('aria-checked', String(Boolean(s.allowTerminal)));
-  if ($('#phoneSwitch')) $('#phoneSwitch').setAttribute('aria-checked', String(Boolean(s.allowPhone)));
-  if ($('#phoneUrlInput')) $('#phoneUrlInput').value = s.phoneMcpUrl || '';
-  if ($('#phoneTokenInput')) {
-    $('#phoneTokenInput').placeholder = payload.hasPhoneToken
-      ? '已保存 Token，留空则沿用'
-      : '留空表示无 Token 鉴权';
-  }
 
   $('#profileInput').value = payload.profile || s.profile || '';
   $('#urlInput').value = payload.url || s.modelUrl || '';
@@ -561,7 +554,6 @@ for (const [id, key] of [
   ['#screenViewSwitch', 'allowScreenView'],
   ['#cuaSwitch', 'allowCua'],
   ['#terminalSwitch', 'allowTerminal'],
-  ['#phoneSwitch', 'allowPhone'],
 ]) {
   const el = $(id);
   if (!el) continue;
@@ -570,48 +562,6 @@ for (const [id, key] of [
     invoke('update_settings', { patch: { [key]: next } })
       .then(renderState)
       .catch(() => {});
-  };
-}
-if ($('#testPhoneBtn')) {
-  $('#testPhoneBtn').onclick = async () => {
-    const fb = $('#phoneFeedback');
-    $('#testPhoneBtn').disabled = true;
-    fb.textContent = '正在连接手机 MCP…';
-    try {
-      const res = await invoke('test_phone_mcp', {
-        url: $('#phoneUrlInput')?.value.trim() || '',
-        token: $('#phoneTokenInput')?.value || '',
-      });
-      const preview = Array.isArray(res.tools) && res.tools.length
-        ? `（${res.tools.slice(0, 4).join(', ')}${res.tools.length > 4 ? '…' : ''}）`
-        : '';
-      fb.textContent = `连接成功 · 发现 ${res.count ?? 0} 个手机工具${preview} · ${res.elapsedMs ?? 0}ms`;
-    } catch (err) {
-      fb.textContent = `连接失败：${err}`;
-    } finally {
-      $('#testPhoneBtn').disabled = false;
-    }
-  };
-}
-if ($('#savePhoneBtn')) {
-  $('#savePhoneBtn').onclick = async () => {
-    const fb = $('#phoneFeedback');
-    $('#savePhoneBtn').disabled = true;
-    fb.textContent = '正在保存手机配置…';
-    try {
-      const payload = await invoke('save_phone_config', {
-        enabled: $('#phoneSwitch')?.getAttribute('aria-checked') === 'true',
-        url: $('#phoneUrlInput')?.value.trim() || '',
-        token: $('#phoneTokenInput')?.value || '',
-      });
-      if ($('#phoneTokenInput')) $('#phoneTokenInput').value = '';
-      renderState(payload);
-      fb.textContent = '手机联动配置已保存并立即生效';
-    } catch (err) {
-      fb.textContent = `保存失败：${err}`;
-    } finally {
-      $('#savePhoneBtn').disabled = false;
-    }
   };
 }
 
