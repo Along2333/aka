@@ -142,6 +142,31 @@ html, body {
   z-index: 30;
 }
 
+.settings-window.is-maximized {
+  border-radius: 0;
+}
+.settings-window.is-maximized::after {
+  border: 0;
+}
+
+/* 8 方向窗口边缘拖拽缩放热区 */
+.win-resize-handle {
+  position: absolute;
+  z-index: 40;
+  touch-action: none;
+}
+.settings-window.is-maximized .win-resize-handle {
+  display: none;
+}
+.win-resize-handle.is-n { top: 0; left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.win-resize-handle.is-s { bottom: 0; left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.win-resize-handle.is-e { top: 10px; bottom: 10px; right: 0; width: 5px; cursor: ew-resize; }
+.win-resize-handle.is-w { top: 10px; bottom: 10px; left: 0; width: 5px; cursor: ew-resize; }
+.win-resize-handle.is-nw { top: 0; left: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+.win-resize-handle.is-ne { top: 0; right: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+.win-resize-handle.is-sw { bottom: 0; left: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+.win-resize-handle.is-se { bottom: 0; right: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+
 .sidebar {
   display: flex;
   flex-direction: column;
@@ -222,7 +247,7 @@ html, body {
   right: 0;
   z-index: 6;
   height: 52px;
-  padding: 0 16px 0 22px;
+  padding: 0 12px 0 22px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -239,19 +264,39 @@ html, body {
   letter-spacing: -0.015em;
   color: var(--label);
 }
-.win-close {
-  width: 28px;
-  height: 28px;
+.win-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: -4px;
+}
+.win-ctrl-btn {
+  width: 36px;
+  height: 30px;
   border: 0;
-  border-radius: 50%;
-  background: var(--fill-2);
+  border-radius: 7px;
+  background: transparent;
   color: var(--label-2);
   display: grid;
   place-items: center;
   cursor: pointer;
   transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
-.win-close:hover { background: var(--fill); color: var(--label); }
+.win-ctrl-btn:hover {
+  background: var(--fill);
+  color: var(--label);
+}
+.win-ctrl-btn:active {
+  background: var(--fill-2);
+}
+.win-ctrl-btn.is-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+.win-ctrl-btn.is-close:active {
+  background: #c50f1f;
+  color: #ffffff;
+}
 
 .pane-scroll {
   flex: 1;
@@ -513,7 +558,7 @@ input[type="range"] { width: 136px; accent-color: var(--accent-fill); cursor: po
   display: flex;
   flex-direction: column;
   height: calc(100vh - 90px);
-  min-height: 360px;
+  min-height: 280px;
 }
 .chat-shell {
   display: flex;
@@ -542,6 +587,38 @@ input[type="range"] { width: 136px; accent-color: var(--accent-fill); cursor: po
   font-size: 13px;
   font-weight: 500;
   color: var(--label-2);
+}
+.chat-note {
+  align-self: center;
+  max-width: 88%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  margin: 2px 0;
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  border: 0.5px solid var(--separator);
+  color: var(--label-2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  text-align: center;
+  user-select: text;
+}
+.chat-note-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.78;
+}
+.chat-note.is-reflection .chat-note-dot {
+  background: var(--label-3);
+}
+.chat-note-text {
+  overflow-wrap: anywhere;
 }
 .chat-row {
   display: flex;

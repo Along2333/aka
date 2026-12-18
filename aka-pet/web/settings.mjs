@@ -130,15 +130,46 @@ function renderSeedPersonas() {
   box.replaceChildren(...rows);
 }
 
-/* ---------- 窗口拖动与关闭 ---------- */
+/* ---------- 窗口拖动、缩放、最小化、最大化与关闭 ---------- */
+function syncWindowMaximized(maximized) {
+  const isMax = Boolean(maximized);
+  $('#settingsWindow')?.classList.toggle('is-maximized', isMax);
+  const btn = $('#maxWinBtn');
+  if (btn) {
+    const label = isMax ? tr('向下还原') : tr('最大化');
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    const iconMax = btn.querySelector('.icon-max');
+    const iconRestore = btn.querySelector('.icon-restore');
+    if (iconMax) iconMax.hidden = isMax;
+    if (iconRestore) iconRestore.hidden = !isMax;
+  }
+}
+
 document.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
+  const resizeHandle = e.target.closest('[data-resize]');
+  if (resizeHandle) {
+    e.preventDefault();
+    invoke('start_resize_settings', { direction: resizeHandle.dataset.resize }).catch(() => {});
+    return;
+  }
   if (e.target.closest('button,input,select,textarea,a')) return;
   if (e.target.closest('[data-drag]')) {
     invoke('drag_settings').catch(() => {});
   }
 });
 
+document.addEventListener('dblclick', e => {
+  if (e.button !== 0) return;
+  if (e.target.closest('button,input,select,textarea,a,[data-resize]')) return;
+  if (e.target.closest('[data-drag]')) {
+    invoke('toggle_maximize_settings').then(syncWindowMaximized).catch(() => {});
+  }
+});
+
+$('#minWinBtn').onclick = () => invoke('minimize_settings').catch(() => {});
+$('#maxWinBtn').onclick = () => invoke('toggle_maximize_settings').then(syncWindowMaximized).catch(() => {});
 $('#closeWinBtn').onclick = () => invoke('close_settings').catch(() => {});
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
@@ -983,10 +1014,75 @@ $('#clearHistoryBtn').onclick = () => openSheet({
 });
 
 /* ---------- 0. 面板内对话与历史 ---------- */
+function stripPerceptionBlocks(raw) {
+  let out = String(raw || '');
+  const tagRe = /\[(?:空间与体感感知|屏幕位置|体感|状态)(?::|：|\s)/;
+  while (true) {
+    const m = tagRe.exec(out);
+    if (!m) break;
+    const start = m.index;
+    let depth = 0;
+    let end = out.length;
+    for (let i = start; i < out.length; i++) {
+      const ch = out[i];
+      if (ch === '[') depth++;
+      else if (ch === ']') {
+        depth--;
+        if (depth === 0) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+    out = out.slice(0, start) + out.slice(end);
+  }
+  return out;
+}
+
 function cleanUserText(raw) {
-  return String(raw || '')
-    .replace(/^\[(?:空间与体感感知|屏幕位置|体感|状态)[^\n]*\]\s*/gm, '')
+  return stripPerceptionBlocks(raw).trim();
+}
+
+function isPerceptionText(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  return /^The user picked up and released (?:Ayaka|Aka) on the desktop\./i.test(s)
+    || stripPerceptionBlocks(s).trim() === '';
+}
+
+function formatPerceptionNote(raw) {
+  const s = String(raw || '').trim();
+  let body = stripPerceptionBlocks(s)
+    .replace(/React briefly and naturally in the user's language\.?/gi, '')
+    .replace(/^The user picked up and released (?:Ayaka|Aka) on the desktop\.\s*Force level:\s*[^.]*\.\s*/i, '')
+    .replace(/^The user picked up and released (?:Ayaka|Aka) on the desktop\.?\s*/i, '')
+    .replace(/\s+/g, ' ')
     .trim();
+  if (!body) {
+    body = /^The user picked up and released (?:Ayaka|Aka)/i.test(s) ? tr('拎起并放下了桌宠') : tr('触发桌面感知');
+  }
+  if (/^(?:触发感知|桌面感知)/.test(body)) return body;
+  return `${tr('触发感知')} · ${body}`;
+}
+
+function appendChatNote(text, { kind = 'perception', detail = '' } = {}) {
+  const log = $('#chatLog');
+  if (!log) return null;
+  const empty = log.querySelector('.chat-empty');
+  if (empty) empty.remove();
+  const note = document.createElement('div');
+  note.className = `chat-note is-${kind}`;
+  if (detail) note.title = detail;
+  const dot = document.createElement('span');
+  dot.className = 'chat-note-dot';
+  dot.setAttribute('aria-hidden', 'true');
+  const label = document.createElement('span');
+  label.className = 'chat-note-text';
+  label.textContent = text;
+  note.append(dot, label);
+  log.append(note);
+  log.scrollTop = log.scrollHeight;
+  return note;
 }
 
 function cleanReplyText(raw) {
@@ -1030,9 +1126,17 @@ async function loadChatHistory() {
       return;
     }
     for (const turn of turns) {
-      const u = cleanUserText(turn.text);
+      const src = turn.source || 'user';
+      const rawText = String(turn.text || '');
       const r = cleanReplyText(turn.reply);
-      if (u) appendChatBubble('user', u);
+      if (src === 'desktop' || isPerceptionText(rawText)) {
+        appendChatNote(formatPerceptionNote(rawText), { kind: 'perception', detail: rawText });
+      } else if (src === 'reflection') {
+        if (r) appendChatNote(tr('自主思考'), { kind: 'reflection' });
+      } else {
+        const u = cleanUserText(rawText);
+        if (u) appendChatBubble('user', u);
+      }
       if (r) appendChatBubble('bot', r);
     }
     log.scrollTop = log.scrollHeight;
@@ -1353,8 +1457,12 @@ uiLang = domI18n.locale;
 growthLabels = learningLabels(uiLang);
 renderState(initial);
 switchPane(initial.settings?.lastPane || 'pet', false);
+invoke('is_settings_maximized').then(syncWindowMaximized).catch(() => {});
 
 try {
+  await listen('settings-window-state', e => {
+    syncWindowMaximized(Boolean(e.payload?.maximized));
+  });
   await listen('settings-changed', e => {
     renderState(e.payload);
     if (!$('#pane-plans').hidden) {

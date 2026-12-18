@@ -7,7 +7,15 @@
 <link rel="stylesheet" href="settings.css">
 </head>
 <body>
-<section class="settings-window" aria-label="Aka 配置面板">
+<section class="settings-window" id="settingsWindow" aria-label="Aka 配置面板">
+  <div class="win-resize-handle is-n" data-resize="n" aria-hidden="true"></div>
+  <div class="win-resize-handle is-s" data-resize="s" aria-hidden="true"></div>
+  <div class="win-resize-handle is-e" data-resize="e" aria-hidden="true"></div>
+  <div class="win-resize-handle is-w" data-resize="w" aria-hidden="true"></div>
+  <div class="win-resize-handle is-nw" data-resize="nw" aria-hidden="true"></div>
+  <div class="win-resize-handle is-ne" data-resize="ne" aria-hidden="true"></div>
+  <div class="win-resize-handle is-sw" data-resize="sw" aria-hidden="true"></div>
+  <div class="win-resize-handle is-se" data-resize="se" aria-hidden="true"></div>
   <aside class="sidebar" aria-label="配置分页">
     <div class="sidebar-brand" data-drag>
       <span class="brand-mark" aria-hidden="true">
@@ -57,11 +65,27 @@
   <div class="pane-shell">
     <header class="pane-toolbar" data-drag>
       <h1 class="pane-title" id="paneTitle">桌宠与外观</h1>
-      <button class="win-close" id="closeWinBtn" type="button" aria-label="关闭配置面板" title="关闭（不会退出桌宠）">
-        <svg width="14" height="14" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round">
-          <path d="M6 6l12 12M18 6L6 18"/>
-        </svg>
-      </button>
+      <div class="win-controls" role="group" aria-label="窗口控制">
+        <button class="win-ctrl-btn" id="minWinBtn" type="button" aria-label="最小化" title="最小化">
+          <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" fill="none" stroke-width="1.25" stroke-linecap="round">
+            <path d="M2 6h8"/>
+          </svg>
+        </button>
+        <button class="win-ctrl-btn" id="maxWinBtn" type="button" aria-label="最大化" title="最大化">
+          <svg class="icon-max" width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" fill="none" stroke-width="1.2">
+            <rect x="2" y="2" width="8" height="8" rx="0.75"/>
+          </svg>
+          <svg class="icon-restore" width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" fill="none" stroke-width="1.2" hidden>
+            <rect x="2" y="3.5" width="6.5" height="6.5" rx="0.6"/>
+            <path d="M3.8 3.5V2.3a.5.5 0 0 1 .5-.5H9.7a.5.5 0 0 1 .5.5v5.4a.5.5 0 0 1-.5.5H8.5"/>
+          </svg>
+        </button>
+        <button class="win-ctrl-btn is-close" id="closeWinBtn" type="button" aria-label="关闭配置面板" title="关闭（不会退出桌宠）">
+          <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" fill="none" stroke-width="1.25" stroke-linecap="round">
+            <path d="M2.2 2.2l7.6 7.6M9.8 2.2L2.2 9.8"/>
+          </svg>
+        </button>
+      </div>
     </header>
 
     <div class="pane-scroll">

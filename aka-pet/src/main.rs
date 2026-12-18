@@ -417,6 +417,37 @@ fn drag_settings(window: Window) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn minimize_settings(window: Window) -> Result<(), String> {
+    window.minimize().map_err(|_| "minimize_failed".into())
+}
+
+#[tauri::command]
+fn toggle_maximize_settings(window: Window) -> Result<bool, String> {
+    let maximized = window.is_maximized().unwrap_or(false);
+    if maximized {
+        window
+            .unmaximize()
+            .map_err(|_| "unmaximize_failed".to_owned())?;
+        Ok(false)
+    } else {
+        window
+            .maximize()
+            .map_err(|_| "maximize_failed".to_owned())?;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+fn is_settings_maximized(window: Window) -> bool {
+    window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+fn start_resize_settings(window: Window, direction: String) -> Result<(), String> {
+    desktop::start_resize_window(&window, &direction)
+}
+
+#[tauri::command]
 fn get_settings(state: tauri::State<AppState>) -> Value {
     current_payload(&state)
 }
@@ -1162,6 +1193,9 @@ async fn report_physics(
     })
     .await
     .map_err(|_| "worker".to_owned())??;
+    if reply.is_some() {
+        let _ = app.emit("chat-updated", json!({ "updated": true }));
+    }
     Ok(reply)
 }
 
@@ -1725,6 +1759,10 @@ fn main() {
             open_settings,
             close_settings,
             drag_settings,
+            minimize_settings,
+            toggle_maximize_settings,
+            is_settings_maximized,
+            start_resize_settings,
             get_settings,
             update_settings,
             pet_command,
@@ -1796,9 +1834,12 @@ fn main() {
             .data_directory(profile)
             .title("Aka 配置面板")
             .inner_size(740., 530.)
+            .min_inner_size(620., 440.)
             .decorations(false)
             .shadow(false)
-            .resizable(false)
+            .resizable(true)
+            .maximizable(true)
+            .minimizable(true)
             .transparent(true)
             .center()
             .visible(false)
@@ -1810,12 +1851,17 @@ fn main() {
             desktop::apply_rounded_window(&settings_win);
             let app_handle = app.handle().clone();
             let sw_handle = settings_win.clone();
-            settings_win.on_window_event(move |event| {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+            settings_win.on_window_event(move |event| match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     let _ = sw_handle.hide();
                     let _ = app_handle.emit("settings-visibility", false);
                 }
+                WindowEvent::Resized(_) => {
+                    let maximized = sw_handle.is_maximized().unwrap_or(false);
+                    let _ = app_handle.emit("settings-window-state", json!({ "maximized": maximized }));
+                }
+                _ => {}
             });
 
             let mut positioned = false;

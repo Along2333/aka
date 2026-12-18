@@ -319,6 +319,44 @@ pub fn apply_rounded_window(win: &Window) {
     let _ = win;
 }
 
+/// Start native 8-direction borderless window resize dragging on Windows.
+pub fn start_resize_window(win: &Window, direction: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn ReleaseCapture() -> i32;
+            fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        }
+        const WM_SYSCOMMAND: u32 = 0x0112;
+        const SC_SIZE: usize = 0xF000;
+        let wmsz: usize = match direction {
+            "w" => 1,  // WMSZ_LEFT
+            "e" => 2,  // WMSZ_RIGHT
+            "n" => 3,  // WMSZ_TOP
+            "nw" => 4, // WMSZ_TOPLEFT
+            "ne" => 5, // WMSZ_TOPRIGHT
+            "s" => 6,  // WMSZ_BOTTOM
+            "sw" => 7, // WMSZ_BOTTOMLEFT
+            "se" => 8, // WMSZ_BOTTOMRIGHT
+            _ => return Err("invalid_resize_direction".into()),
+        };
+        let hwnd = win.hwnd().map_err(|_| "hwnd_unavailable".to_owned())?;
+        unsafe {
+            ReleaseCapture();
+            if PostMessageW(hwnd.0 as isize, WM_SYSCOMMAND, SC_SIZE + wmsz, 0) == 0 {
+                return Err("resize_post_failed".into());
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (win, direction);
+        Err("resize_unsupported".into())
+    }
+}
+
 static LEASE: Mutex<Option<Instant>> = Mutex::new(None);
 static DRAG_SAMPLES: Mutex<Option<VecDeque<(Instant, i32, i32)>>> = Mutex::new(None);
 static PET_SCALE: AtomicU32 = AtomicU32::new(100);
