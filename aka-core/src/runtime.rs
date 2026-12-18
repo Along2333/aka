@@ -596,6 +596,8 @@ impl Runtime {
             };
 
         let mut agent_steps: usize = 0;
+        let mut tool_limit_noticed = false;
+        let mut format_retries: usize = 0;
         let mut reads = 0;
         let mut entry = None;
         let mut turn_traces: Vec<(String, String)> = Vec::new();
@@ -611,10 +613,17 @@ impl Runtime {
                     mounted_perms,
                 ))
             } else {
+                if agent_enabled && !extra_messages.is_empty() && !tool_limit_noticed {
+                    tool_limit_noticed = true;
+                    extra_messages.push(json!({
+                        "role": "user",
+                        "content": "[System notice: Tool step limit reached. Do not call any more tools. Reply directly to the user in plain text based on what you already found.]"
+                    }));
+                }
                 None
             };
             let active_tools = active_tools_owned.as_deref();
-            let model_turn = {
+            let model_turn_res = {
                 let generation = model.generate(
                     &history,
                     &context,
@@ -642,7 +651,7 @@ impl Runtime {
                 loop {
                     tokio::select! {
                         biased;
-                        response = &mut timed => break response.map_err(|_| "model_timeout")??,
+                        response = &mut timed => break response.map_err(|_| "model_timeout")?,
                         message = rx.recv(), if !eof => match message {
                             Some(msg) => {
                                 if self.accept(msg, Some(&job))? || (job.automatic && !self.queue.is_empty()) {
@@ -657,6 +666,25 @@ impl Runtime {
                             None => eof = true,
                         }
                     }
+                }
+            };
+            let model_turn = match model_turn_res {
+                Ok(turn) => turn,
+                Err("invalid_model_response")
+                    if !extra_messages.is_empty() && format_retries == 0 =>
+                {
+                    format_retries += 1;
+                    agent_steps = agent::MAX_AGENT_STEPS;
+                    tool_limit_noticed = true;
+                    extra_messages.push(json!({
+                        "role": "user",
+                        "content": "[System notice: Your previous turn had no visible plain-text reply. Do not call any tools or output markup; reply directly to the user in plain text based on the tool results above.]"
+                    }));
+                    continue;
+                }
+                Err(err) => {
+                    flush_recent_actions(&mut self.store, &turn_traces, now_local);
+                    return Err(err);
                 }
             };
             if job.automatic {

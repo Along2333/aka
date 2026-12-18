@@ -302,7 +302,7 @@ impl Model {
         }
         messages.extend(extra_messages.iter().cloned());
 
-        let effective_stream = stream && !has_tools;
+        let effective_stream = stream && !has_tools && extra_messages.is_empty();
         let mut payload = json!({
             "model": self.name,
             "messages": messages,
@@ -416,7 +416,8 @@ impl Model {
                     validate_choice(choice, false)?;
                     let delta = &choice["delta"];
                     if !delta.is_object()
-                        || !delta["tool_calls"].is_null()
+                        || !(delta["tool_calls"].is_null()
+                            || delta["tool_calls"].as_array().is_some_and(Vec::is_empty))
                         || !(delta["content"].is_null() || delta["content"].is_string())
                         || !(delta["role"].is_null() || delta["role"] == "assistant")
                     {
@@ -485,10 +486,14 @@ impl Model {
                 calls,
             });
         }
-        if !message["tool_calls"].is_null() && !allow_tools {
+        if message["tool_calls"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+            && !allow_tools
+        {
             return Err(INVALID);
         }
-        let raw_content = message["content"].as_str().ok_or(INVALID)?;
+        let raw_content = message["content"].as_str().unwrap_or("");
         if allow_tools {
             let (clean_text, dsml_calls) = parse_dsml_calls(raw_content);
             if !dsml_calls.is_empty() {
