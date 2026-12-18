@@ -488,7 +488,35 @@ impl Model {
         if !message["tool_calls"].is_null() && !allow_tools {
             return Err(INVALID);
         }
-        let reply = check(message["content"].as_str().ok_or(INVALID)?.to_owned())?;
+        let raw_content = message["content"].as_str().ok_or(INVALID)?;
+        if allow_tools {
+            let (clean_text, dsml_calls) = parse_dsml_calls(raw_content);
+            if !dsml_calls.is_empty() {
+                let tc_json: Vec<Value> = dsml_calls
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "id": c.id,
+                            "type": "function",
+                            "function": {
+                                "name": c.name,
+                                "arguments": c.arguments.to_string(),
+                            }
+                        })
+                    })
+                    .collect();
+                let mut assistant_message = message.clone();
+                if let Some(obj) = assistant_message.as_object_mut() {
+                    obj.insert("content".into(), json!(clean_text));
+                    obj.insert("tool_calls".into(), Value::Array(tc_json));
+                }
+                return Ok(ModelTurn::ToolCalls {
+                    assistant_message,
+                    calls: dsml_calls,
+                });
+            }
+        }
+        let reply = check(raw_content.to_owned())?;
         if stream {
             emit(&reply)?;
         }
@@ -509,6 +537,157 @@ fn validate_choice(choice: &Value, allow_tools: bool) -> Result<(), &'static str
 }
 
 
+fn find_dsml_tag(s: &str, from: usize, closing: bool, tag_names: &[&str]) -> Option<(usize, usize, String)> {
+    let mut pos = from;
+    while pos < s.len() {
+        let rel = s[pos..].find('<')?;
+        let start = pos + rel;
+        let rest = &s[start + 1..];
+        let Some(gt_rel) = rest.find('>') else {
+            return None;
+        };
+        let end = start + 1 + gt_rel + 1;
+        let inner = &rest[..gt_rel];
+        let trimmed = inner.trim_start();
+        let (is_close, after_slash) = if let Some(t) = trimmed.strip_prefix('/') {
+            (true, t)
+        } else {
+            (false, trimmed)
+        };
+        if is_close == closing {
+            let after_bars = after_slash.trim_start_matches(|c: char| c.is_whitespace() || c == '|' || c == '｜');
+            if let Some(after_dsml) = after_bars.strip_prefix("DSML") {
+                let after_dsml_bars = after_dsml.trim_start_matches(|c: char| c.is_whitespace() || c == '|' || c == '｜');
+                for &name in tag_names {
+                    if let Some(tail) = after_dsml_bars.strip_prefix(name) {
+                        if tail.is_empty()
+                            || tail.starts_with(|c: char| c.is_whitespace() || c == '/')
+                        {
+                            return Some((start, end, tail.trim().to_owned()));
+                        }
+                    }
+                }
+            }
+        }
+        pos = start + 1;
+    }
+    None
+}
+
+fn extract_xml_attr(attrs: &str, key: &str) -> Option<String> {
+    let mut pos = 0;
+    while pos < attrs.len() {
+        let rest = &attrs[pos..];
+        let rel = rest.find(key)?;
+        let kstart = pos + rel;
+        let before_ok = kstart == 0
+            || attrs[..kstart]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace);
+        let after_key = attrs[kstart + key.len()..].trim_start();
+        if before_ok {
+            if let Some(after_eq) = after_key.strip_prefix('=') {
+                let after_eq = after_eq.trim_start();
+                if let Some(quote) = after_eq.chars().next().filter(|&c| c == '"' || c == '\'') {
+                    let val_part = &after_eq[quote.len_utf8()..];
+                    if let Some(end_q) = val_part.find(quote) {
+                        return Some(val_part[..end_q].to_owned());
+                    }
+                }
+            }
+        }
+        pos = kstart + key.len();
+    }
+    None
+}
+
+fn parse_dsml_calls(raw: &str) -> (String, Vec<ToolCall>) {
+    if !raw.contains("DSML") {
+        return (raw.to_owned(), Vec::new());
+    }
+    let mut calls = Vec::new();
+    let mut clean = String::with_capacity(raw.len());
+    let mut cursor = 0;
+
+    while cursor < raw.len() {
+        let Some((blk_start, blk_body_start, _)) =
+            find_dsml_tag(raw, cursor, false, &["calls", "function_calls"])
+        else {
+            clean.push_str(&raw[cursor..]);
+            break;
+        };
+        clean.push_str(&raw[cursor..blk_start]);
+        let (blk_body_end, next_cursor) =
+            match find_dsml_tag(raw, blk_body_start, true, &["calls", "function_calls"]) {
+                Some((s, e, _)) => (s, e),
+                None => (raw.len(), raw.len()),
+            };
+        let block = &raw[blk_body_start..blk_body_end];
+        let mut inv_pos = 0;
+        while let Some((_, inv_body_start, inv_attrs)) =
+            find_dsml_tag(block, inv_pos, false, &["invoke"])
+        {
+            let (inv_body_end, inv_next) =
+                match find_dsml_tag(block, inv_body_start, true, &["invoke"]) {
+                    Some((s, e, _)) => (s, e),
+                    None => (block.len(), block.len()),
+                };
+            if let Some(tool_name) = extract_xml_attr(&inv_attrs, "name").filter(|n| !n.is_empty()) {
+                let inv_body = &block[inv_body_start..inv_body_end];
+                let mut args = serde_json::Map::new();
+                let mut p_pos = 0;
+                while let Some((_, p_body_start, p_attrs)) =
+                    find_dsml_tag(inv_body, p_pos, false, &["parameter"])
+                {
+                    let (p_body_end, p_next) =
+                        match find_dsml_tag(inv_body, p_body_start, true, &["parameter"]) {
+                            Some((s, e, _)) => (s, e),
+                            None => (inv_body.len(), inv_body.len()),
+                        };
+                    if let Some(p_name) =
+                        extract_xml_attr(&p_attrs, "name").filter(|n| !n.is_empty())
+                    {
+                        let val_str = &inv_body[p_body_start..p_body_end];
+                        let is_string = extract_xml_attr(&p_attrs, "string")
+                            .map(|v| v.eq_ignore_ascii_case("true"));
+                        let value = match is_string {
+                            Some(true) => Value::String(val_str.to_owned()),
+                            Some(false) | None => serde_json::from_str::<Value>(val_str.trim())
+                                .unwrap_or_else(|_| Value::String(val_str.to_owned())),
+                        };
+                        args.insert(p_name, value);
+                    }
+                    p_pos = p_next;
+                }
+                let id = format!("dsml_call_{}", calls.len());
+                calls.push(ToolCall {
+                    id,
+                    name: tool_name,
+                    arguments: Value::Object(args),
+                });
+            }
+            inv_pos = inv_next;
+        }
+        cursor = next_cursor;
+    }
+
+    (clean.trim().to_owned(), calls)
+}
+
+fn strip_dsml_blocks(raw: &str) -> String {
+    if !raw.contains("DSML") {
+        return raw.to_owned();
+    }
+    let (mut out, _) = parse_dsml_calls(raw);
+    if let Some((start, _, _)) =
+        find_dsml_tag(&out, 0, false, &["calls", "function_calls", "invoke", "parameter"])
+    {
+        out.truncate(start);
+    }
+    out
+}
+
 fn sanitize_reply(raw: &str) -> String {
     let mut s = raw.to_owned();
     loop {
@@ -523,7 +702,7 @@ fn sanitize_reply(raw: &str) -> String {
             break;
         }
     }
-    s.trim().to_owned()
+    strip_dsml_blocks(&s).trim().to_owned()
 }
 
 fn check(reply: String) -> Result<String, &'static str> {
@@ -569,5 +748,33 @@ mod tests {
             sanitize_reply("你好呀<think>未闭合思考"),
             "你好呀"
         );
+    }
+
+    #[test]
+    fn parses_deepseek_dsml_tool_calls_with_fullwidth_and_ascii_bars() {
+        let raw = r#"<｜DSML｜calls>
+<｜DSML｜invoke name="browser_open">
+<｜DSML｜parameter name="arguments" string="false">{"code": "return await tools.open({kind: \"global\", target: \"https://example.invalid\"})", "intent": "打开示例页面"}</｜DSML｜parameter>
+<｜DSML｜parameter name="name" string="true">run_script</｜DSML｜parameter>
+</｜DSML｜invoke>
+</｜DSML｜calls>"#;
+        let (clean, calls) = parse_dsml_calls(raw);
+        assert!(clean.is_empty());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "browser_open");
+        assert_eq!(calls[0].arguments["name"], "run_script");
+        assert_eq!(calls[0].arguments["arguments"]["intent"], "打开示例页面");
+        assert!(calls[0].arguments["arguments"]["code"]
+            .as_str()
+            .unwrap()
+            .contains("example.invalid"));
+
+        let spaced = r#"好的，我来帮你打开。< | | DSML | | calls>< | | DSML | | invoke name="ping">< | | DSML | | parameter name="n" string="false">42</ | | DSML | | parameter></ | | DSML | | invoke></ | | DSML | | calls>"#;
+        let (clean2, calls2) = parse_dsml_calls(spaced);
+        assert_eq!(clean2, "好的，我来帮你打开。");
+        assert_eq!(calls2.len(), 1);
+        assert_eq!(calls2[0].name, "ping");
+        assert_eq!(calls2[0].arguments["n"], 42);
+        assert_eq!(sanitize_reply(spaced), "好的，我来帮你打开。");
     }
 }
