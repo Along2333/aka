@@ -1031,8 +1031,8 @@ mod tests {
 
     #[test]
     fn parse_sherpa_output_prefers_json_text_over_logs() {
-        let stderr = "----\n/tmp/a.wav\n{\"text\": \"你好，绫华\", \"timestamps\": []}\n----";
-        assert_eq!(parse_sherpa_output("", stderr), "你好，绫华");
+        let stderr = "----\n/tmp/a.wav\n{\"text\": \"你好，Aka\", \"timestamps\": []}\n----";
+        assert_eq!(parse_sherpa_output("", stderr), "你好，Aka");
     }
 
     #[test]
