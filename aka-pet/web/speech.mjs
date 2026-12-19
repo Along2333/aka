@@ -158,11 +158,11 @@ export function speechBeats(rawText, { maxChars = DEFAULT_MAX_CHARS } = {}) {
   let lastMood = 'calm';
 
   for (const para of paragraphs) {
-    const hasExplicitMood = /^\[(joy|curious|calm|sad|blush|wave)\]\s*/.test(para);
-    const parsed = presentation(para);
-    const mood = hasExplicitMood ? parsed.mood : lastMood;
+    const parsed = presentation(para, lastMood);
+    const mood = parsed.mood;
     lastMood = mood;
     const chunks = splitParagraph(parsed.text, maxChars);
+    if (!chunks.length) chunks.push("");
     chunks.forEach((chunk, index) => {
       const beat = { mood, text: chunk };
       if (index === 0 && parsed.act) beat.act = parsed.act;

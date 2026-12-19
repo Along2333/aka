@@ -590,7 +590,7 @@ function stepPhysics(dt) {
   }
 
   if (walker) {
-    if (press || composing || !motion.awake) {
+    if (press || !motion.awake) {
       stopWalk();
       return;
     }
@@ -665,7 +665,7 @@ function clearIdleHold() {
 }
 
 function restoreAmbientActivity() {
-  if (!motion.awake || motion.busy || composing || press || ragdoll || walker) return;
+  if (!motion.awake || motion.busy || press || ragdoll || walker) return;
   if (ambientBrowserAct) {
     actor.setActivity?.(ambientBrowserAct);
   } else {
@@ -1011,7 +1011,7 @@ function playSpeechBeat(index) {
 
   $('#reply').textContent = '';
   $('#reply').scrollTop = 0;
-  $('#bubble').hidden = false;
+  $('#bubble').hidden = !beat.text;
 
   if (motion.reduced || !beat.text) {
     finishCurrentBeat();
@@ -1107,7 +1107,6 @@ function fold() {
   renderComposerImages();
   composing = false;
   actor.setListening?.(false);
-  restoreAmbientActivity();
   document.body.classList.remove('is-composing');
   composer.hidden = true;
   input.blur();
@@ -1121,10 +1120,6 @@ function compose() {
     bubble(ui.offline);
     return;
   }
-  if (!motion.awake) sleep(false);
-  clearIdleHold();
-  actor.setActivity?.(null);
-  actor.setListening?.(true);
   composing = true;
   document.body.classList.add('is-composing');
   clearTimeout(hoverTimer);
@@ -1357,7 +1352,7 @@ try {
     const payload = e.payload;
     if (payload && typeof payload === 'object') {
       ambientBrowserAct = payload.open && typeof payload.act === 'string' ? payload.act : null;
-      if (motion.awake && !press && !ragdoll && !composing) {
+      if (motion.awake && !press && !ragdoll && !idleHoldTimer) {
         if (ambientBrowserAct) {
           clearIdleHold();
           actor.setActivity?.(ambientBrowserAct);

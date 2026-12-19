@@ -5,16 +5,16 @@ export const reactions = Object.freeze({
 const duration = { curious: 1.6, blush: 1.8, wave: 1.8, twirl: 1.45, hop: .75, joy: 2.4, sad: 2.8, calm: 2.2 };
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
 
-export function presentation(text) {
+export function presentation(text, previousMood = 'calm') {
   let rest = text;
-  let mood = 'calm';
+  let mood = previousMood;
   let act;
   let move;
   // Parse leading [mood], [act:...], [move:...] in any order
   for (let i = 0; i < 4; i++) {
-    const marker = /^\[(joy|curious|calm|sad|blush|wave)\]\s*/.exec(rest);
+    const marker = /^\[(joy|curious|calm|sad|blush|wave)\]\s*/i.exec(rest);
     if (marker) {
-      mood = marker[1];
+      mood = marker[1].toLowerCase();
       rest = rest.slice(marker[0].length);
       continue;
     }
@@ -35,11 +35,14 @@ export function presentation(text) {
     }
     break;
   }
-  // Also allow a trailing [act:...] at the end of a line (e.g. "晚安。[act:sleep]")
-  const tailAct = /\s*\[act:([^\]]{1,32})\]\s*$/i.exec(rest);
-  if (tailAct) {
-    if (!act) act = tailAct[1].trim();
-    rest = rest.slice(0, tailAct.index);
+  // Replies can put a cue sequence after the sentence.
+  const tail = /(?:\s*\[(?:joy|curious|calm|sad|blush|wave|act:[^\]]{1,32}|(?:move|run):(?:left|center|right|x=\d{1,5}))\])+\s*$/i.exec(rest);
+  if (tail && tail.index > 0) {
+    const suffix = presentation(tail[0].trim(), mood);
+    mood = suffix.mood;
+    act ??= suffix.act;
+    move ??= suffix.move;
+    rest = rest.slice(0, tail.index);
   }
   const out = { mood, text: rest };
   if (act) out.act = act;
