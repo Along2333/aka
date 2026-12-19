@@ -1,4 +1,4 @@
-//! Local, read-only chat history. Only the host can select excerpts for a model turn.
+//! Local, read-only chat history. The desktop session can request excerpts through transcript.rs.
 use crate::Reply;
 use chrono::NaiveDate;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
@@ -20,7 +20,7 @@ pub struct Query {
     limit: Option<u32>,
 }
 
-fn connect(dir: &Path) -> Result<Connection, &'static str> {
+pub(crate) fn connect(dir: &Path) -> Result<Connection, &'static str> {
     let path = dir.join(FILE);
     if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return Err(ERROR);

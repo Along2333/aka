@@ -340,6 +340,13 @@ html, body {
 }
 .row-main { min-width: 0; flex: 1; }
 .row-title { font-size: 13.5px; font-weight: 600; color: var(--label); overflow-wrap: anywhere; }
+#chatPauseBtn[hidden] { display: none; }
+.routine-toolbar .text-field { width: 145px; min-width: 0; flex: 1; }
+.routine-toolbar { flex-wrap: wrap; }
+#routineRows { max-height: 218px; overflow-y: auto; }
+#routineRows .row { flex-wrap: wrap; min-height: 36px; padding-block: 7px; }
+#routineRows time { color: var(--label-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+#routinePager[hidden] { display: none; }
 .row-sub { font-size: 12px; font-weight: 500; color: var(--label-2); margin-top: 2px; overflow-wrap: anywhere; }
 .footnote { margin: -11px 12px 18px; font-size: 12px; font-weight: 500; color: var(--label-2); line-height: 1.5; }
 
@@ -567,6 +574,11 @@ input[type="range"] { width: 136px; accent-color: var(--accent-fill); cursor: po
   min-height: 0;
   gap: 10px;
 }
+.history-tools { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.history-tools :is(input,select) { width:auto; max-width:100%; min-width:0; }
+#historyQuery { flex:1 1 110px; }
+#historyResults article { flex:none; padding:6px; border-bottom:1px solid var(--separator); }
+.history-text { white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; line-height:1.55; margin:5px 0; user-select:text; }
 .chat-log {
   flex: 1;
   min-height: 0;

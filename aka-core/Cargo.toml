@@ -6,6 +6,7 @@ license = "AGPL-3.0-or-later"
 publish = false
 
 [dependencies]
+sha2 = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["std", "now"] }
 uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.44", features = ["bundled"] }

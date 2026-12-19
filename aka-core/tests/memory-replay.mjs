@@ -5,6 +5,11 @@ import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { openCore } from '../hosts/electron.cjs';
 
+export function modelContext(messages) {
+  const content = messages[0].content.split('<memory_context>\n')[1];
+  return content ? JSON.parse(content.split('\n</memory_context>')[0]) : {};
+}
+
 const target = resolve(process.env.CARGO_TARGET_DIR || join(import.meta.dirname, '..', 'target'));
 const exe = join(target, 'debug', process.platform === 'win32' ? 'aka-core.exe' : 'aka-core');
 
@@ -44,13 +49,11 @@ export async function replay(documents, questions) {
       await core.call({ op: 'chat', session, text });
       const messages = requests.at(-1);
       const user = text.replace(/^\[空间与体感感知: .*\]\n/, '');
-      const lastUser = [...messages].reverse().find(m => m.role === 'user');
-      const content = typeof lastUser?.content === 'string' ? lastUser.content : '';
-      assert.ok(content === user || content.endsWith('\n' + user), 'missing user input');
-      if (text !== user) assert.ok(content.startsWith('<desktop_observation>'));
-      const system = messages.find(m => m.role === 'system')?.content || '';
-      const data = /<memory_context>\n([\s\S]*?)\n<\/memory_context>/.exec(system);
-      results.push({ memories: [...memories, ...notes], context: data ? JSON.parse(data[1]) : {}, requests: requests.length });
+      const expected = text === user ? user :
+        '<desktop_observation>' + text.split('\n')[0] + '</desktop_observation>\n' + user;
+      assert.equal(messages.at(-1).role, 'user');
+      assert.equal(messages.at(-1).content, expected);
+      results.push({ memories: [...memories, ...notes], context: modelContext(messages), requests: requests.length });
       requests.length = 0;
     }
     return results;

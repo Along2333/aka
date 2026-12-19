@@ -127,6 +127,12 @@ fn ask_slot() -> &'static Mutex<Option<(String, mpsc::Sender<Value>)>> {
     PENDING_ASK.get_or_init(|| Mutex::new(None))
 }
 
+pub fn dismiss_question() {
+    if let Some((_, tx)) = ask_slot().lock().unwrap().take() {
+        let _ = tx.send(json!({"ok":false,"dismissed":true}));
+    }
+}
+
 pub fn resolve_pet_ask(id: &str, answer: Value) -> bool {
     let mut guard = ask_slot().lock().unwrap();
     if let Some((pending_id, tx)) = guard.take() {
@@ -348,7 +354,11 @@ fn handle_connection(
 
     let tool = req["tool"].as_str().unwrap_or("");
     let args = &req["args"];
+    let epoch = req["epoch"].as_u64().unwrap_or(0);
+    crate::takeover::enter(epoch);
     let result = match APP_HANDLE.get() {
+        Some(_) if epoch != 0 && !crate::takeover::current(epoch) =>
+            json!({"ok":false,"error":"user_takeover"}),
         Some(app) => dispatch_browser_tool(app, profile_dir, tool, args),
         None => json!({"ok": false, "error": "app_not_ready"}),
     };
@@ -629,6 +639,9 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
                 if let Some((_, old_tx)) = guard.take() {
                     let _ = old_tx.send(json!({"ok": true, "dismissed": true}));
                 }
+                if crate::takeover::superseded() {
+                    return json!({"ok":false,"dismissed":true});
+                }
                 *guard = Some((ask_id.clone(), tx));
             }
             if let Some(main_win) = app.get_webview_window("main") {
@@ -641,7 +654,11 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
                 return json!({"ok": false, "error": "pet_window_unavailable"});
             }
             match rx.recv_timeout(ASK_TIMEOUT) {
-                Ok(ans) => ans,
+                Ok(ans) => {
+                    #[cfg(target_os="windows")]
+                    if ans["index"].is_number() { crate::takeover::acknowledge_input(); }
+                    ans
+                },
                 Err(_) => {
                     let mut guard = ask_slot().lock().unwrap();
                     if guard.as_ref().is_some_and(|(id, _)| id == &ask_id) {
@@ -1122,6 +1139,9 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
                     | "cua_focus"
             ) =>
         {
+            if crate::takeover::stopped() {
+                return json!({"ok":false,"error":"user_takeover"});
+            }
             if !is_cua_enabled() {
                 return json!({
                     "ok": false,

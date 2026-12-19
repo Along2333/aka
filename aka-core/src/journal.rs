@@ -21,6 +21,7 @@ pub struct WrittenReply {
 pub struct Entry {
     pub summary: String,
     quote: Option<String>,
+    message_id: Option<String>,
     partner: Option<String>,
     interest: Option<String>,
     pending: Option<String>,
@@ -43,6 +44,7 @@ impl Entry {
         &self,
         origin: Origin,
         files: &HashMap<String, String>,
+        hits: &[serde_json::Value],
     ) -> Result<Vec<Document>, &'static str> {
         let Origin {
             id,
@@ -72,7 +74,39 @@ impl Entry {
                 return Err(INVALID);
             }
         }
-        if self.quote.as_ref().is_some_and(|q| !input.contains(q))
+        let historical = if let Some(id) = &self.message_id {
+            if !user {
+                return Err("invalid_memory_evidence");
+            }
+            let message = hits
+                .iter()
+                .find(|m| m["id"].as_str() == Some(id.as_str()))
+                .ok_or("unknown_history_source")?;
+            Some(crate::transcript::evidence(
+                message,
+                self.quote.as_deref().ok_or("missing_memory_evidence")?,
+            )?)
+        } else {
+            if hits.iter().any(|m| m["interrupted"] != true) && self.quote.is_none() {
+                return Err("missing_memory_evidence");
+            }
+            if let Some(q) = self
+                .quote
+                .as_ref()
+                .filter(|q| user && !input.contains(q.as_str()))
+            {
+                Some(crate::transcript::evidence(
+                    crate::transcript::interrupted_quote(hits, q)?,
+                    q,
+                )?)
+            } else {
+                None
+            }
+        };
+        if historical.is_some() && (self.partner.is_some() || self.supersedes.is_some()) {
+            return Err("invalid_memory_evidence");
+        }
+        if (historical.is_none() && self.quote.as_ref().is_some_and(|q| !input.contains(q)))
             || ((self.partner.is_some() || self.supersedes.is_some())
                 && (!user || self.quote.is_none()))
         {
@@ -86,6 +120,12 @@ impl Entry {
         let stamp = occurred.to_rfc3339_opts(SecondsFormat::Millis, false);
         let speaker = if user { "user" } else { "desktop" };
         let evidence = match (user, self.quote.is_some()) {
+            _ if historical
+                .as_ref()
+                .is_some_and(|m| m["role"] == "assistant") =>
+            {
+                "assistant_quote"
+            }
             (true, true) => "user_quote",
             (false, true) => "observation",
             _ => "inference",
@@ -95,9 +135,14 @@ impl Entry {
             "verification":if self.quote.as_deref()==Some(self.summary.as_str()){"source-linked"}else{"inferred"},
             "recordedAt":recorded.to_rfc3339_opts(SecondsFormat::Millis,false),
             "source":{"type":"aka.turn","id":id,"occurredAt":stamp,"role":speaker,
+                "origin":"aka","messageId":user.then(||format!("aka:{id}")),
                 "evidence":evidence,"quote":self.quote,"revision":revision,"turn":turn},
             "details":{"partner":self.partner,"interest":self.interest,"pending":self.pending}
         });
+        if let Some(mut source) = historical {
+            source["id"] = json!(id);
+            event["source"] = source;
+        }
         if let Some(previous) = &self.supersedes {
             event["supersedes"] = json!(previous);
         }
@@ -155,6 +200,7 @@ impl Entry {
 pub struct Visibility {
     pub active: HashSet<String>,
     pub blocked: HashSet<String>,
+    pub hidden_messages: HashSet<String>,
 }
 
 impl Visibility {

@@ -15,6 +15,16 @@ fn start(dir: &Path) -> Client {
     Client::open(Path::new(EXE), dir).unwrap()
 }
 
+#[test]
+fn native_port_routes_controls_even_when_replies_are_consumed_in_reverse() {
+    let dir = tempdir().unwrap();
+    let client = start(dir.path());
+    let a = client.port.start(json!({"op":"status"})).unwrap();
+    let b = client.port.start(json!({"op":"pause","session":"desktop"})).unwrap();
+    assert_eq!(b.finish(|_| {}).unwrap()["paused"], false);
+    assert_eq!(a.finish(|_| {}).unwrap()["revision"], 0);
+}
+
 fn write(rev: i64, docs: Value) -> Value {
     json!({"op":"write","revision":rev,"documents":docs})
 }

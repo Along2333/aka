@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { openCore } from '../hosts/electron.cjs';
 
-const exe = resolve(process.env.CARGO_TARGET_DIR || join(import.meta.dirname, '..', 'target'),
+const exe = process.env.AKA_TEST_CORE_EXE || resolve(process.env.CARGO_TARGET_DIR || join(import.meta.dirname, '..', 'target'),
   'debug', process.platform === 'win32' ? 'aka-core.exe' : 'aka-core');
 
 test('A11 automatic speech awaits acknowledgement across restart and foreground chat preempts generation',
@@ -15,17 +15,26 @@ test('A11 automatic speech awaits acknowledgement across restart and foreground 
     mkdirSync(base, { recursive: true });
     const root = mkdtempSync(join(base, 'autonomy-'));
     const clients = [], requests = [], notifications = [];
+    const privateWork = Promise.withResolvers();
     const pending = Promise.withResolvers(), spoken = Promise.withResolvers();
     const server = createServer(async (req, res) => {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const { model, messages } = JSON.parse(Buffer.concat(chunks));
+      if(messages[0].content.startsWith('Review a proposed spontaneous message')){
+        const draft=JSON.parse(messages[1].content);
+        assert.equal(draft.proposal,'早上好');
+        res.setHeader('Content-Type','application/json');
+        res.end(JSON.stringify({choices:[{message:{role:'assistant',content:JSON.stringify({verdict:'social'})},finish_reason:'stop'}]}));
+        return;
+      }
       requests.push(model);
       if (model === 'interrupted' && messages.at(-1).content !== 'foreground') {
         pending.resolve();
         return;
       }
-      const content = model === 'speaker' ? JSON.stringify({ action: 'say', text: '早上好' }) : '你好';
+      const content = model === 'private' ? JSON.stringify({action:'pursue',title:'灯光',progress:'记录逆光想法',next:'侧光'}) :
+        model === 'speaker' ? JSON.stringify({ action: 'say', text: '早上好' }) : '你好';
       res.setHeader('Content-Type','application/json');
       res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
     });
@@ -41,6 +50,7 @@ test('A11 automatic speech awaits acknowledgement across restart and foreground 
       const c = openCore(exe, join(root, name), {
         url: 'http://127.0.0.1:' + server.address().port + '/chat/completions', name,
       }, event => {
+        if (name === 'private') { privateWork.resolve(event.result); return; }
         notifications.push(name);
         if (name === 'speaker') spoken.resolve(event.result);
       });
@@ -55,6 +65,7 @@ test('A11 automatic speech awaits acknowledgement across restart and foreground 
       await c.call({ ...configure, ...extra });
       return c;
     }
+    const privateClient = await start('private',{sharing:false});
     const [a,b] = await Promise.all([start('speaker'), start('interrupted'),
       start('asleep',{sleeping:true}), start('quiet',{quiet:true}), start('budget',{dailyBudget:0})]);
     await pending.promise;
@@ -63,6 +74,11 @@ test('A11 automatic speech awaits acknowledgement across restart and foreground 
     const result = await spoken.promise;
     assert.equal(result.reply,'早上好');
     assert.ok(result.deliveryId);
+    assert.equal((await privateWork.promise).action,'pursue');
+    assert.equal((await privateClient.call({op:'frontier',action:'get'})).projects[0].nextStep,'侧光');
+    assert.equal(await privateClient.call({op:'inbox'}),null);
+    assert.deepEqual((await privateClient.call({op:'history',session:'desktop'})).turns,[]);
+    assert.deepEqual((await a.call({op:'history',session:'desktop'})).turns,[]);
     await a.close();
     const restarted = open('speaker');
     const runtime = await restarted.call({op:'runtime'});
@@ -82,5 +98,5 @@ test('A11 automatic speech awaits acknowledgement across restart and foreground 
     assert.equal((await off.call({op:'runtime'})).autonomySeconds,0);
     assert.equal(await off.call({op:'inbox'}),null);
     assert.deepEqual(notifications,['speaker']);
-    assert.deepEqual(requests.sort(),['interrupted','interrupted','speaker']);
+    assert.deepEqual(requests.sort(),['interrupted','interrupted','private','speaker']);
   });

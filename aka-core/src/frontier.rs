@@ -378,7 +378,7 @@ impl FrontierState {
     pub fn load(store: &Store) -> Result<(i64, Self), &'static str> {
         let (rev, body) = store.get_document(FRONTIER_KEY)?;
         let state = match body {
-            Some(raw) => serde_json::from_str::<Self>(&raw).unwrap_or_default(),
+            Some(raw) => serde_json::from_str::<Self>(&raw).map_err(|_| "invalid_frontier")?,
             None => Self::default(),
         };
         Ok((rev, state))
@@ -822,7 +822,9 @@ impl FrontierState {
             }
             proj.status = status.to_owned();
             if let Some(note) = progress_note.filter(|s| !s.trim().is_empty()) {
-                proj.progress_notes.push(note.trim().to_owned());
+                if proj.progress_notes.last().is_none_or(|last| last!=note.trim()) {
+                    proj.progress_notes.push(note.trim().to_owned());
+                }
                 if proj.progress_notes.len() > 10 {
                     proj.progress_notes.remove(0);
                 }
@@ -1059,7 +1061,7 @@ impl FrontierState {
             .collect();
         let pending_seeds: Vec<&Seed> = self.seeds.iter().filter(|s| !s.explored).take(6).collect();
         let unshared_discoveries: Vec<&Discovery> =
-            self.discoveries.iter().filter(|d| !d.shared).take(4).collect();
+            self.discoveries.iter().rev().filter(|d| !d.shared).collect();
         let ttl_secs = RECENT_ACTION_TTL_HOURS * 3600;
         let recent_actions: Vec<&RecentAction> = self
             .recent_actions

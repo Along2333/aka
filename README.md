@@ -65,6 +65,14 @@ Start-Process ./target/portable/Aka.exe
 3. **Custom Avatars**: Import PNG, WebP, GIF, or JPEG images, or a Live2D folder containing `.model3.json`, renderer-specific `.rig.json`, `.rig.bin`, and a PNG/WebP atlas (standard Cubism `.moc3` files cannot be loaded directly).
 4. **Custom Stickers**: Drop `.png`, `.webp`, or `.gif` files into `local-data/stickers/` next to `Aka.exe`. File basenames become `[name]` sticker tokens automatically.
 
+## Conversation and recovery
+
+- Pause an active reply or send a follow-up. Manual input can interrupt desktop control. Stopping cannot undo actions already performed. Background reflection has a restricted tool set.
+- Search local messages by source, date, role or text. The transcript keeps messages beyond the recent context window. An upgrade can only recover messages the previous build retained. Relevant excerpts, open topics and routine information can enter model requests.
+- Reflection and proactive sharing have separate controls. Reviewing evidence before sharing can use an additional model request. Disabling sharing still allows scheduled reflection.
+- Review persona and memory versions or create a verified Memory snapshot. Restoring creates a separate directory. Keep the original profile for verification. Treat transcripts, versions and snapshots as unencrypted private files. Clearing a conversation does not erase separate memories or their backups.
+- To combine two compatible legacy Memory ZIPs offline, run `./Recover-Memory.ps1 -BackupZip ./older.zip -CurrentZip ./latest.zip -NewProfile ./recovered` in PowerShell beside the executables. Use the latest backup from the same profile. Current documents win conflicts. The destination must be new.
+
 ## Privacy & License
 
 The app stores all runtime data beside the executable in `local-data/` (profiles, SQLite, settings, imported assets) and `webview/` (browser cache). Saving API keys via Windows DPAPI is opt-in. Chat and autonomous reflection send relevant context to your configured model endpoint. Distribute clean builds only; never share a used `local-data/` directory.

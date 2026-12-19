@@ -171,6 +171,24 @@ impl Model {
         })
     }
 
+    pub async fn review_share(&self,text:&str,evidence:&Value,now:&str)->bool{
+        let payload=json!({"model":self.name,"stream":false,"messages":[
+            {"role":"system","content":model_text::REVIEW_SHARE},
+            {"role":"user","content":json!({"proposal":text,"source":evidence,"localTime":now}).to_string()}
+        ]});
+        let mut request=self.client.post(self.url.clone()).json(&payload);
+        if let Some(key)=&self.key {request=request.bearer_auth(key);}
+        let Ok(response)=request.send().await else{return false};
+        if !response.status().is_success(){return false}
+        let Ok(body)=response.json::<Value>().await else{return false};
+        let choice=&body["choices"][0];
+        if choice["finish_reason"]!="stop" || choice["message"]["tool_calls"].as_array().is_some_and(|v|!v.is_empty()){return false}
+        let Some(content)=choice["message"]["content"].as_str() else{return false};
+        let Ok(review)=serde_json::from_str::<Value>(content) else{return false};
+        if evidence.is_null(){review==json!({"verdict":"social"})}
+        else{review==json!({"verdict":"supported","sourceKey":evidence["key"]})}
+    }
+
     pub async fn analyze_images(
         &self,
         images: &[String],
@@ -242,6 +260,12 @@ impl Model {
             if let Some(data) = &context.data {
                 prompt.push('\n');
                 prompt.push_str(model_text::CONTEXT);
+                if data.get("interruptedTurns").is_some() {
+                    prompt.push_str(model_text::INTERRUPT);
+                }
+                if matches!(source, Source::User) && data.get("selectedHistory").is_none() {
+                    prompt.push_str(model_text::TOPICS);
+                }
                 if !use_tools && matches!(source, Source::User) {
                     prompt.push_str(model_text::LOOKUP);
                 }

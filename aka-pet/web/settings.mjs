@@ -210,6 +210,57 @@ $('#actionSearch').oninput = e => renderActions(e.target.value);
 renderActions();
 
 /* ---------- 分页切换与记忆 ---------- */
+const routineLabels = {
+  chat: '回复消息', reflection: '自主思考', project: '个人项目', interaction: '桌面互动', rest: '休息模式', unobserved: '未观测时段',
+  walk: '散步', run: '跑步', screen: '查看屏幕', terminal: '使用终端', recall: '查找记忆',
+  notes: '整理记录', asking: '询问用户', browser: '浏览网页', desktop: '操作电脑',
+};
+let routineRequest = 0;
+let routineOffset = 0;
+const routineDay = $('#routineDay');
+function todayLocal() {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+async function loadRoutine(offset = 0) {
+  const request = ++routineRequest;
+  const list = $('#routineRows');
+  const day = routineDay.value || todayLocal();
+  routineDay.value = day;
+  routineDay.max = todayLocal();
+  const stamp = t => t.slice(0, 10) === day ? t.slice(11) : t;
+  $('#routinePager').hidden = true;
+  list.replaceChildren();
+  try {
+    const { intervals, more } = await invoke('get_routine', { day, offset });
+    if (request !== routineRequest) return;
+    routineOffset = offset;
+    for (const item of intervals) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const label = document.createElement('span');
+      label.className = 'row-title';
+      label.textContent = routineLabels[item.activity] || item.activity;
+      const time = document.createElement('time');
+      time.textContent = stamp(item.start) + ' – ' + (item.end ? stamp(item.end) : tr('至今'));
+      row.append(label, time);
+      list.append(row);
+    }
+    if (!intervals.length) list.innerHTML = '<div class="row">这一天还没有活动记录</div>';
+    list.scrollTop = 0;
+    $('#routinePager').hidden = !more && !offset;
+    $('#routinePrev').disabled = !offset;
+    $('#routineNext').disabled = !more;
+  } catch {
+    if (request === routineRequest) list.innerHTML = '<div class="row">作息记录读取失败，请刷新重试</div>';
+  }
+}
+routineDay.onchange = () => loadRoutine();
+$('#routineToday').onclick = () => { routineDay.value = todayLocal(); loadRoutine(); };
+$('#routineRefresh').onclick = () => loadRoutine();
+$('#routinePrev').onclick = () => loadRoutine(Math.max(0, routineOffset - 50));
+$('#routineNext').onclick = () => loadRoutine(routineOffset + 50);
+
 function switchPane(id, persist = true) {
   const target = paneTitles[id] ? id : 'pet';
   $$('.sidebar-item').forEach(b => {
@@ -224,7 +275,7 @@ function switchPane(id, persist = true) {
   if (target === 'chat') loadChatHistory();
   if (target === 'memory') loadMemories($('#memorySearch').value);
   if (target === 'plans' || target === 'data') loadOverview();
-  if (target === 'plans') loadFrontierJournal();
+  if (target === 'plans') { loadFrontierJournal(); loadRoutine(); }
 }
 
 $$('.sidebar-item').forEach(btn => {
@@ -233,6 +284,15 @@ $$('.sidebar-item').forEach(btn => {
 
 /* ---------- 渲染公共状态 ---------- */
 function renderState(payload) {
+  if (currentPayload && currentPayload.profile !== payload.profile) {
+    toggleHistory(false);
+    routineRequest++;
+    $('#routineRows').replaceChildren();
+    $('#historyForm').reset();
+    $('#chatLog').replaceChildren();
+    closeSheet();
+    $('#memoryList').replaceChildren();
+  }
   currentPayload = payload;
   const s = payload.settings;
   const rawLanguage = typeof s.uiLanguage === 'string' ? s.uiLanguage : 'auto';
@@ -705,7 +765,7 @@ $('#saveConnBtn').onclick = async () => {
   if (prevUrl && url && prevUrl !== url && profile && profile === prevProfile) {
     openSheet({
       title: '确认切换模型服务？',
-      desc: `切换后，资料「${profile}」的人格、记忆摘要与近期对话会发送给新服务地址（${url}）。如需隔离，请先修改资料身份名称。`,
+      desc: `切换后，资料「${profile}」的人格、记忆摘要、近期对话和按需查到的聊天片段（含 Coop）会发送给新服务地址（${url}）。如需隔离，请先修改资料身份名称。`,
       confirmText: '确认并连接',
       onConfirm: () => commitModelConfig(cfgArgs),
     });
@@ -727,7 +787,9 @@ async function loadMemories(query = '') {
   const list = $('#memoryList');
   list.innerHTML = `<div class="row"><div class="row-sub">正在检索…</div></div>`;
   try {
+    const profile = currentPayload.profile;
     const res = await invoke('recall_memories', { query });
+    if (currentPayload?.profile !== profile) return;
     const rows = Array.isArray(res.memories) ? res.memories : [];
     list.innerHTML = '';
     if (rows.length === 0) {
@@ -747,6 +809,7 @@ async function loadMemories(query = '') {
           <button class="btn btn--destructive" type="button">撤回</button>
         </div>`;
       const summary = item.summary || item.text || '';
+      row.querySelector('.row-title').dataset.i18nSkip = '';
       row.querySelector('.row-title').textContent = summary;
       const meta = [`ID: ${item.id ?? '—'}`];
       if (item.occurredAt || item.date) meta.push(item.occurredAt || item.date);
@@ -754,6 +817,15 @@ async function loadMemories(query = '') {
       if (item.kind) meta.push(item.kind);
       row.querySelector('.row-sub').textContent = meta.join(' · ');
       const [correctBtn, forgetBtn] = row.querySelectorAll('button');
+      addEvidence(row.querySelector('.row-main'), item.source);
+      const versions = document.createElement('button');
+      versions.className = 'btn btn--secondary';
+      versions.textContent = '修正记录';
+      versions.onclick = () => chooseVersion('versions', String(item.id), async text => {
+        await invoke('remember_memory', { text, supersedes:String(item.id) });
+        await loadMemories($('#memorySearch').value);
+      });
+      row.querySelector('.row-main').append(versions);
       correctBtn.onclick = () => {
         openSheet({
           title: '纠正这条记忆',
@@ -828,6 +900,8 @@ async function loadOverview() {
     const data = await invoke('get_memory_overview');
     if (currentPayload?.profile !== data.profile) return;
     const p = data.policy;
+    $('#shareSwitch').disabled = !p;
+    $('#shareSwitch').setAttribute('aria-checked', String(Boolean(p?.sharing)));
     const words = growthLabels;
     $('#autoPolicy').textContent = p
       ? `${words.persist} · ${words.limit} ${p.dailyBudget} · ${words.quiet} ${p.quietFrom}–${p.quietUntil}`
@@ -936,6 +1010,61 @@ $('#addPlanBtn').onclick = async () => {
   }
 };
 
+const lifeSetting = (action, value = null) => invoke('life_settings', { action, value });
+$('#shareSwitch').onclick = async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const policy = await lifeSetting('sharing', String(button.getAttribute('aria-checked') !== 'true'));
+    button.setAttribute('aria-checked', String(policy.sharing));
+  } catch { $('#autoPolicy').textContent = '未保存，请检查连接。'; }
+  finally { button.disabled = false; }
+};
+async function chooseVersion(action, id, save) {
+  const profile = currentPayload.profile;
+  const persona = action === 'personas';
+  const restore = action === 'list';
+  const title = restore ? '恢复到新资料目录' : persona ? '人格历史版本' : '记忆修正记录';
+  let rows;
+  try { rows = await lifeSetting(action, id); }
+  catch { return openSheet({ title, desc:'未能读取记录，请重新加载。' }); }
+  if (profile !== currentPayload.profile) return;
+  if (!rows.length) return openSheet({ title, desc:'暂无历史版本。' });
+  openSheet({ title,
+    desc:restore ? '保留当前记忆事件、撤回记录和自主状态。恢复不会切换或覆盖当前资料。' : '所选内容将保存为新版本，原记录仍会保留。',
+    bodyHtml:'<select id="versionChoice" class="select-field" aria-label="选择版本" style="max-width:100%"></select><div id="versionPreview" data-i18n-skip class="history-text" style="max-height:30vh;overflow:auto"></div>',
+    confirmText:restore ? '生成新档' : '恢复所选版本',
+    onConfirm:async () => {
+      if (profile !== currentPayload.profile) throw new Error('profile_changed');
+      const row = rows[$('#versionChoice').selectedIndex];
+      await save(restore ? row : persona ? row.text : row.summary);
+    },
+  });
+  const select = $('#versionChoice');
+  rows.forEach((row,i) => select.add(new Option(restore ? row : (i === 0 && !persona ? tr('当前') + ' · ' : '') + new Date(row.at).toLocaleString(), String(i))));
+  const preview = () => {
+    const row = rows[select.selectedIndex];
+    $('#versionPreview').textContent = restore ? '' : persona ? row.text : row.summary;
+    $('#sheetConfirm').disabled = !restore && !persona && select.selectedIndex === 0;
+  };
+  select.onchange = preview;
+  preview();
+}
+$('#personaVersionsBtn').onclick = () => chooseVersion('personas', null, async text => {
+  await invoke('save_persona', { text });
+  await loadOverview();
+});
+$('#snapshotBtn').onclick = async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try { $('#backupStatus').textContent = tr('已校验') + ' · memory-snapshots/' + (await lifeSetting('snapshot')).name; }
+  catch { $('#backupStatus').textContent = '备份失败，请检查资料是否为空及磁盘空间。'; }
+  finally { button.disabled = false; }
+};
+$('#restoreBtn').onclick = () => chooseVersion('list', null, async name => {
+  $('#backupStatus').textContent = tr('已恢复至') + ' ' + (await lifeSetting('restore', name)).directory;
+});
+
 $('#editPersonaBtn').onclick = () => {
   openSheet({
     title: '编辑人格正文',
@@ -955,11 +1084,13 @@ $('#openDirBtn').onclick = () => invoke('open_data_dir').catch(() => {});
 
 $('#clearHistoryBtn').onclick = () => openSheet({
   title: '清空当前对话历史？',
-  desc: '此操作会清除 desktop 会话中的近期聊天记录，且无法撤销。长期记忆与打算不受影响。',
+  desc: '将永久清除 Aka 桌面对话的近期和全部历史记录。Coop 归档、长期记忆及其中的引文、打算会保留。',
   confirmText: '清空历史',
   destructive: true,
   onConfirm: async () => {
-    await invoke('clear_history').catch(() => {});
+    await invoke('clear_history');
+    toggleHistory(false);
+    $('#chatLog').replaceChildren();
   },
 });
 
@@ -1053,6 +1184,7 @@ function appendChatBubble(role, text, pending = false) {
   who.textContent = role === 'user' ? tr('你') : tr('桌宠');
   const msg = document.createElement('div');
   msg.className = 'chat-msg';
+  if (!pending) msg.dataset.i18nSkip = '';
   msg.replaceChildren(renderStickerFragment(text));
   if (pending) msg.style.opacity = '0.72';
   row.append(who, msg);
@@ -1061,6 +1193,97 @@ function appendChatBubble(role, text, pending = false) {
   return row;
 }
 
+let historyRequest = 0;
+function toggleHistory(open) {
+  historyRequest++;
+  $('#historyPanel').hidden = !open;
+  $('#chatLog').hidden = open;
+  $('.chat-compose-wrap').hidden = open;
+  $('#historyToggle').textContent = open ? '返回对话' : '查找聊天记录';
+  $('#historyToggle').setAttribute('aria-expanded', String(open));
+  $('#historyResults').replaceChildren();
+}
+function historyLine(parent, text, cls = 'row-sub') {
+  const line = document.createElement('div');
+  line.className = cls;
+  if (cls === 'history-text') line.dataset.i18nSkip = '';
+  line.textContent = text;
+  parent.append(line);
+}
+function historyLabel(source, role, ts) {
+  return [source === 'coop' ? 'Coop' : 'Aka', tr(role === 'user' ? '你' : role === 'desktop' ? '桌面观察' : '桌宠'),
+    ts ? ts.replace('T', ' ') : tr('时间未知')].join(' · ');
+}
+function addEvidence(parent, source) {
+  const id = source?.messageId || (source?.type === 'aka.turn' && source.role === 'user' && source.id ? 'aka:' + source.id : null);
+  const legacy = source?.origin === 'coop' && Number.isSafeInteger(source.cursor) && source.quote;
+  if (!id && !legacy && !source?.quote) return historyLine(parent, '未关联聊天原话');
+  const origin = source.origin || 'aka';
+  historyLine(parent, historyLabel(origin, source.role, source.occurredAt));
+  if (source.quote) historyLine(parent, source.quote, 'history-text');
+  else historyLine(parent, '根据对话推断，未摘录原话');
+  if (!id && !legacy) return;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn btn--tinted';
+  btn.textContent = '查看原话';
+  btn.onclick = () => {
+    switchPane('chat');
+    toggleHistory(true);
+    $('#historyForm').reset();
+    $('#historySource').value = origin;
+    $('#historyDate').value = source.occurredAt?.slice(0, 10) || '';
+    showHistory({ source:origin, role:source.role, ...(id ? { id } : { cursor:source.cursor, query:source.quote }) }, source);
+  };
+  parent.append(btn);
+}
+async function showHistory(filter, evidence) {
+  const seq = ++historyRequest;
+  const results = $('#historyResults');
+  results.textContent = '查询中…';
+  const newer = $('#historyNewer'), older = $('#historyOlder');
+  newer.disabled = older.disabled = true;
+  $('#historyPage').textContent = '';
+  try {
+    const { messages, nextOffset } = await invoke('search_history', { filter });
+    if (seq !== historyRequest) return;
+    results.replaceChildren();
+    if (evidence && (messages.length !== 1 || (evidence.quote && !messages[0].text.includes(evidence.quote)))) {
+      return historyLine(results, '无法唯一核对原话，记录可能已清空或归档不完整。');
+    }
+    if (!messages.length) return historyLine(results, '没有找到匹配的聊天记录');
+    for (const m of messages) {
+      const article = document.createElement('article');
+      historyLine(article, historyLabel(m.source, m.role, m.ts));
+      historyLine(article, m.text, 'history-text');
+      if (m.images) historyLine(article, tr('图片数量') + ' · ' + m.images);
+      results.append(article);
+    }
+    results.scrollTop = 0;
+    const offset = filter.offset || 0;
+    $('#historyPage').textContent = evidence ? '记忆来源' : (offset + 1) + ' – ' + (offset + messages.length);
+    newer.disabled = !offset;
+    older.disabled = nextOffset == null;
+    newer.onclick = () => showHistory({ ...filter, offset:Math.max(0, offset - 25) });
+    older.onclick = () => showHistory({ ...filter, offset:nextOffset });
+  } catch (err) {
+    if (seq === historyRequest) results.textContent = String(err).includes('archive_') ?
+      '当前资料没有可用的 Coop 归档。' : '无法查询聊天记录，请检查连接和筛选条件。';
+  }
+}
+$('#historyForm').onsubmit = event => {
+  event.preventDefault();
+  const day = $('#historyDate').value;
+  showHistory({ source:$('#historySource').value, query:$('#historyQuery').value,
+    role:$('#historyRole').value || undefined, ...(day ? { since:day, until:day } : {}) });
+};
+$('#historyToggle').onclick = () => {
+  const open = $('#historyPanel').hidden;
+  toggleHistory(open);
+  if (open) $('#historyForm').requestSubmit();
+  else loadChatHistory();
+};
+
 async function loadChatHistory() {
   const configured = Boolean(currentPayload?.configured);
   $('#chatOffline').hidden = configured;
@@ -1068,11 +1291,14 @@ async function loadChatHistory() {
   if (!configured) return;
   const log = $('#chatLog');
   try {
+    const profile = currentPayload.profile;
     const res = await invoke('get_chat_history');
+    if (currentPayload?.profile !== profile) return;
     const turns = Array.isArray(res?.turns) ? res.turns : [];
     log.innerHTML = '';
-    if (!turns.length) {
-      log.innerHTML = `<div class="chat-empty">${tr('还没有历史对话，在下方输入一句和桌宠打个招呼吧。')}</div>`;
+    const paused = Array.isArray(res?.paused) ? res.paused : [];
+    if (!turns.length && !paused.length) {
+      log.innerHTML = '<div class="chat-empty">还没有历史对话，在下方输入一句和桌宠打个招呼吧。</div>';
       return;
     }
     for (const turn of turns) {
@@ -1082,16 +1308,18 @@ async function loadChatHistory() {
       if (src === 'desktop' || isPerceptionText(rawText)) {
         appendChatNote(formatPerceptionNote(rawText), { kind: 'perception', detail: rawText });
       } else if (src === 'reflection') {
-        if (r) appendChatNote(tr('自主思考'), { kind: 'reflection' });
+        if (r) appendChatNote('自主思考', { kind: 'reflection' });
       } else {
         const u = cleanUserText(rawText);
         if (u) appendChatBubble('user', u);
       }
       if (r) appendChatBubble('bot', r);
     }
+    for (const item of paused) appendChatBubble('user', item.text);
+    if (paused.length) appendChatNote('已暂停，可继续补充或换个话题。', { kind: 'reflection' });
     log.scrollTop = log.scrollHeight;
   } catch {
-    log.innerHTML = `<div class="chat-empty">${tr('无法读取历史对话，请确认模型已连接。')}</div>`;
+    log.innerHTML = '<div class="chat-empty">无法读取历史对话，请确认模型已连接。</div>';
   }
 }
 
@@ -1194,6 +1422,10 @@ $('#chatInput').addEventListener('keydown', e => {
   }
 });
 
+let pendingChats = 0;
+let chatEpoch = 0;
+$('#chatPauseBtn').onclick = () => invoke('pause_chat').catch(() => appendChatBubble('bot', tr('暂停失败，请重试。')));
+
 $('#chatForm').onsubmit = async e => {
   e.preventDefault();
   const input = $('#chatInput');
@@ -1215,12 +1447,11 @@ $('#chatForm').onsubmit = async e => {
   if (!currentPayload?.configured) return;
   input.value = '';
   resizeChatInput();
-  const btn = $('#chatSendBtn');
-  btn.disabled = true;
-  input.disabled = true;
+  pendingChats++;
+  input.focus();
   appendChatBubble('user', text);
-  const waitingRow = appendChatBubble('bot', tr('正在思考…'), true);
-  invoke('pet_command', { kind: 'thinking', value: 'start' }).catch(() => {});
+  const waitingRow = appendChatBubble('bot', '正在思考…', true);
+
   try {
     const reply = await invoke('chat', { text });
     if (waitingRow) waitingRow.remove();
@@ -1229,16 +1460,16 @@ $('#chatForm').onsubmit = async e => {
     await invoke('pet_command', { kind: 'say', value: reply }).catch(() => {});
   } catch (err) {
     if (waitingRow) waitingRow.remove();
+    if (String(err) === 'interrupted') return;
+    if (String(err) === 'paused') { appendChatNote(tr('已暂停'), { kind: 'reflection' }); return; }
+    if (String(err) === 'user_takeover') { appendChatBubble('bot', tr('已暂停电脑操作。')); return; }
     appendChatBubble('bot', tr(`发送失败：${err}`));
     if (!input.value) {
       input.value = text;
       resizeChatInput();
     }
   } finally {
-    invoke('pet_command', { kind: 'thinking', value: 'end' }).catch(() => {});
-    btn.disabled = false;
-    input.disabled = false;
-    input.focus();
+    pendingChats--;
   }
 };
 
@@ -1248,6 +1479,7 @@ function openSheet({ title, desc, bodyHtml = '', confirmText = '确定', destruc
   $('#sheetDesc').textContent = desc;
   $('#sheetBody').innerHTML = bodyHtml;
   const ok = $('#sheetConfirm');
+  ok.disabled = false;
   ok.textContent = confirmText;
   ok.className = destructive ? 'btn btn--destructive' : 'btn btn--prominent';
   ok.onclick = async () => {
@@ -1255,6 +1487,10 @@ function openSheet({ title, desc, bodyHtml = '', confirmText = '确定', destruc
     try {
       await onConfirm?.();
       closeSheet();
+    } catch (err) {
+      $('#sheetDesc').textContent = String(err).includes('snapshot_untrusted')
+        ? '无法核对快照来源或内容，已停止恢复。请选择本资料生成且未被更改的快照。'
+        : '操作未完成，请检查资料、连接或备份完整性。';
     } finally {
       ok.disabled = false;
     }
@@ -1378,11 +1614,14 @@ async function loadFrontierJournal() {
       return { id: l.id, title: `经验（${l.certainty}）· ${l.situation}`, sub: `${l.insight}${ce}` };
     });
 
-    const projects = (data?.projects || []).filter(p => p.status === 'active' || p.status === 'paused');
+    const allProjects = data?.projects || [];
+    const projects = allProjects.filter(p => ['active','paused'].includes(p.status))
+      .concat(allProjects.filter(p => p.status === 'done').sort((a,b) => Date.parse(b.updatedAt)-Date.parse(a.updatedAt)).slice(0, 8));
     renderFrontierList($('#frontierProjectsList'), '跨天个人小项目', projects, p => ({
       id: p.id,
-      title: `项目（${p.status}）· ${p.title}`,
-      sub: p.nextStep ? `下一步：${p.nextStep}` : (p.motivation || '持续推进中'),
+      title: `项目（${tr(({active:"进行中",paused:"已暂停",done:"已完成"})[p.status])}）· ${p.title}`,
+      sub: [p.updatedAt && new Date(p.updatedAt).toLocaleString(), p.progressNotes?.at(-1) || p.motivation,
+        p.status !== 'done' && p.nextStep && tr(`下一步：${p.nextStep}`)].filter(Boolean).join(' · '),
     }));
   } catch {}
 }
@@ -1418,11 +1657,17 @@ try {
     if (!$('#pane-plans').hidden) {
       loadOverview();
       loadFrontierJournal();
+      loadRoutine();
     }
     if (!$('#pane-chat').hidden) loadChatHistory();
   });
+  await listen('chat-running', ({ payload }) => {
+    if (payload.epoch < chatEpoch) return;
+    chatEpoch = payload.epoch;
+    $('#chatPauseBtn').hidden = !payload.busy;
+  });
   await listen('chat-updated', () => {
-    if (!$('#pane-chat').hidden && !$('#chatSendBtn').disabled) loadChatHistory();
+    if (!$('#pane-chat').hidden && !pendingChats) loadChatHistory();
   });
   await listen('pet-state', e => {
     if (typeof e.payload?.sleeping === 'boolean') {

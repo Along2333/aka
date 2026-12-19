@@ -32,6 +32,10 @@ pub struct Turn {
 pub struct History {
     pub revision: i64,
     pub turns: Vec<Turn>,
+    #[serde(skip)]
+    pub topics: crate::topics::Topics,
+    #[serde(skip)]
+    pub messages: Vec<crate::transcript::Message>,
 }
 
 impl History {
@@ -52,7 +56,7 @@ impl History {
     }
 }
 
-pub struct Dialogues(Connection);
+pub struct Dialogues(pub(crate) Connection);
 
 pub fn check_session(session: &str) -> Result<(), &'static str> {
     if session.trim().is_empty() || session.len() > 128 || session.chars().any(char::is_control) {
@@ -84,8 +88,33 @@ impl Dialogues {
         } else if (app, version) != (APP_ID, 1) {
             return Err("unsupported_dialogue_database");
         }
+        db(tx.execute_batch("CREATE TABLE IF NOT EXISTS open_topics(
+            session TEXT PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL
+        ) WITHOUT ROWID;"))?;
+        db(crate::transcript::init(&tx))?;
         db(tx.commit())?;
+        db(crate::routine::init(&conn))?;
+
+        db(conn.execute_batch("CREATE TABLE IF NOT EXISTS paused_turns(
+            session TEXT NOT NULL, body TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS paused_session ON paused_turns(session);"))?;
         Ok(Self(conn))
+    }
+
+    pub fn pause(&self, session: &str, body: &serde_json::Value) -> Result<(), &'static str> {
+        db(self.0.execute("INSERT INTO paused_turns VALUES(?1,?2)", params![session, body.to_string()]))?;
+        Ok(())
+    }
+
+    pub fn paused(&self, session: &str) -> Result<Vec<serde_json::Value>, &'static str> {
+        let mut stmt = db(self.0.prepare("SELECT body FROM paused_turns WHERE session=?1 ORDER BY rowid DESC LIMIT 8"))?;
+        let rows = db(stmt.query_map([session], |r| r.get::<_, String>(0)))?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(serde_json::from_str(&db(row)?).map_err(|_| "invalid_paused_turn")?);
+        }
+        items.reverse();
+        Ok(items)
     }
 
     pub fn policy(&self) -> Result<crate::autonomy::Policy, &'static str> {
@@ -108,11 +137,24 @@ impl Dialogues {
         let prev: Option<String> = db(tx
             .query_row("SELECT body FROM autonomy WHERE id=1", [], |r| r.get(0))
             .optional())?;
-        let mut policy = match prev {
+        let mut policy: crate::autonomy::Policy = match prev {
             None => Default::default(),
             Some(s) => serde_json::from_str(&s).map_err(|_| "invalid_autonomy")?,
         };
+        let was_sleeping = policy.sleeping;
+        let previous = policy.session.clone();
         change(&mut policy)?;
+        if (!policy.sharing || policy.seconds == 0 || policy.session != previous) && db(tx.table_exists(None, "life_share"))? {
+            db(tx.execute("UPDATE life_share SET body=json_set(body,'$.pending',0) WHERE session=?1 AND json_extract(body,'$.pending')=1", [&previous]))?;
+        }
+        let now = chrono::Utc::now().timestamp();
+        if was_sleeping && (!policy.sleeping || previous != policy.session) {
+            db(crate::routine::rest(&tx, &previous, false, now))?;
+        }
+        if policy.sleeping && (!was_sleeping || previous != policy.session) {
+            db(crate::routine::rest(&tx, &policy.session, true, now))?;
+            crate::life::observe(&tx, now)?;
+        }
         db(tx.execute(
             "INSERT OR REPLACE INTO autonomy VALUES(1,?1)",
             [serde_json::to_string(&policy).unwrap()],
@@ -123,17 +165,21 @@ impl Dialogues {
 
     pub fn load(&self, session: &str) -> Result<History, &'static str> {
         check_session(session)?;
-        let row: Option<(i64, String)> = db(self
+        let row: Option<(i64, String, Option<String>)> = db(self
             .0
             .query_row(
-                "SELECT revision,turns FROM sessions WHERE id=?1",
+                "SELECT s.revision,s.turns,t.body FROM sessions s
+                 LEFT JOIN open_topics t ON t.session=s.id AND t.revision=s.revision WHERE s.id=?1",
                 [session],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional())?;
         match row {
             None => Ok(History::default()),
-            Some((revision, text)) => Ok(History {
+            Some((revision, text, topics)) => Ok(History {
+                messages: vec![],
+                topics: serde_json::from_str(topics.as_deref().unwrap_or("[]"))
+                    .map_err(|_| "invalid_topics")?,
                 revision,
                 turns: serde_json::from_str(&text).map_err(|_| "invalid_history")?,
             }),
@@ -141,7 +187,10 @@ impl Dialogues {
     }
 
     pub fn save(&self, session: &str, history: &History) -> Result<i64, &'static str> {
-        save(&self.0, session, history, false)
+        let tx = db(self.0.unchecked_transaction())?;
+        let revision = save(&tx, session, history, false)?;
+        db(tx.commit())?;
+        Ok(revision)
     }
 }
 
@@ -173,6 +222,21 @@ pub fn save(
     };
     if changed == 0 {
         return Err("session_conflict");
+    }
+    db(crate::transcript::write(conn, attached, session, &history.messages, history.turns.last()))?;
+    if history.turns.is_empty() && db(conn.table_exists(None,"life_share"))? {
+        db(conn.execute("DELETE FROM life_share WHERE session=?1", [session]))?;
+        db(conn.execute("DELETE FROM life_reflection WHERE session=?1", [session]))?;
+    }
+    let topics = if attached { "recent.open_topics" } else { "open_topics" };
+    let body = serde_json::to_string(&history.topics).map_err(|_| "invalid_topics")?;
+    db(conn.execute(
+        &format!("INSERT OR REPLACE INTO {topics}(session,revision,body) VALUES(?1,?2,?3)"),
+        params![session, history.revision + 1, body],
+    ))?;
+    if history.turns.last().is_none_or(|t| matches!(t.source, Source::User)) {
+        let paused = if attached { "recent.paused_turns" } else { "paused_turns" };
+        db(conn.execute(&format!("DELETE FROM {paused} WHERE session=?1"), [session]))?;
     }
     Ok(history.revision + 1)
 }

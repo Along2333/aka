@@ -9,7 +9,7 @@ import { setImmediate } from 'node:timers/promises';
 import { openCore } from '../hosts/electron.cjs';
 
 const target = resolve(process.env.CARGO_TARGET_DIR || join(import.meta.dirname, '..', 'target'));
-const exe = join(target, 'debug', process.platform === 'win32' ? 'aka-core.exe' : 'aka-core');
+const exe = process.env.AKA_TEST_CORE_EXE || join(target, 'debug', process.platform === 'win32' ? 'aka-core.exe' : 'aka-core');
 const chat = (text, session = 'a') => ({ op: 'chat', session, text });
 const history = (client, session = 'a') => client.call({ op: 'history', session });
 const stream = text => ({ ...chat(text), stream: true });
@@ -20,7 +20,9 @@ function answer(response, content) {
   response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
 }
 
-async function fixture(t, respond) {
+async function fixture(t, respond, review = ({source})=>source ?
+  {verdict:'supported',sourceKey:source.key} : {verdict:'social'}) {
+  const reviews=[];
   const scratch = join(import.meta.dirname, '../../scratch');
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, 'dialogue-'));
@@ -29,6 +31,12 @@ async function fixture(t, respond) {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
+    if (body.messages[0].content.startsWith('Review a proposed spontaneous message')) {
+      assert.equal(body.tools,undefined);
+      const payload=JSON.parse(body.messages[1].content);
+      reviews.push(payload);
+      return answer(res,JSON.stringify(await review(payload)));
+    }
     requests.push({ body, auth: req.headers.authorization, url: req.url, method: req.method });
     await respond(res, body, requests.length);
   });
@@ -48,8 +56,456 @@ async function fixture(t, respond) {
     await Promise.all(clients.map(c => c.close()));
     rmSync(root, { recursive: true, force: true, maxRetries: 2 });
   });
-  return { root, open, model, requests };
+  return { root, open, model, requests, reviews };
 }
+
+test('a valid snapshot from another profile cannot be substituted even with the same persona', async t=>{
+  const a=await fixture(t,()=>{}),b=await fixture(t,()=>{});
+  const x=a.open(),y=b.open();
+  for(const core of [x,y]) await memory(core,'persona',{text:'shared default'});
+  await memory(y,'remember',{text:'only in B'});
+  const first=await x.call({op:'snapshot'}),second=await y.call({op:'snapshot'});
+  const {copyFileSync}=await import('node:fs');
+  copyFileSync(join(b.root,'memory-snapshots',second.name),join(a.root,'memory-snapshots',first.name));
+  await assert.rejects(x.call({op:'restore_snapshot',name:first.name}),/snapshot_untrusted/);
+  assert.deepEqual((await memory(x,'recall',{query:'only in B'})).memories,[]);
+});
+
+test('changed content in a structurally sound snapshot fails verification', async t=>{
+  const {open,root}=await fixture(t,()=>{});
+  const core=open();
+  await memory(core,'persona',{text:'original'});
+  const {name}=await core.call({op:'snapshot'});
+  const {DatabaseSync}=await import('node:sqlite');
+  const db=new DatabaseSync(join(root,'memory-snapshots',name));
+  db.exec("UPDATE documents SET body='altered' WHERE key='workspace/CONSTITUTION.md'");
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+  db.close();
+  await assert.rejects(core.call({op:'restore_snapshot',name}),/snapshot_untrusted/);
+});
+
+test('a memory tool citation survives a failed second model call, restart and retry', async t=>{
+  const {open}=await fixture(t,(res,_,n)=>{
+    if(n===2){res.writeHead(503);res.end();return;}
+    if(n>2)return answer(res,'重试成功');
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({choices:[{finish_reason:'tool_calls',message:{role:'assistant',content:null,
+      tool_calls:[{id:'m',type:'function',function:{name:'memory_remember',arguments:JSON.stringify({text:'周末逛书店',quote:'去了旧书店'})}}]}}]}));
+  });
+  const old=process.env.AKA_AGENT_TOOLS;
+  process.env.AKA_AGENT_TOOLS='1';
+  let c;
+  try{c=open();}finally{if(old==null)delete process.env.AKA_AGENT_TOOLS;else process.env.AKA_AGENT_TOOLS=old;}
+  const input={...chat('今天去了旧书店'),sourceId};
+  await assert.rejects(c.call(input),/model_unavailable/);
+  await c.close();c=open();
+  const m=(await memory(c,'recall',{query:'周末逛书店'})).memories[0];
+  const original=()=>c.call({op:'transcript',session:'a',filter:{id:m.source.messageId}});
+  assert.deepEqual((await original()).messages.map(m=>m.text),[input.text]);
+  assert.equal((await history(c)).turns.length,0);
+  await c.call(input);
+  assert.equal((await original()).messages.length,1);
+});
+
+test('withdrawing a handoff preserves independent user quotes, topics and model history lookup',async t=>{
+  const outputs=[
+    {reply:'记住了',memory:{summary:'只喝花茶',quote:'只喝花茶'}},
+    {reply:'后来呢',topics:{open:[{user:'码头在修路'}]}},
+    {memory_request:{op:'history_search',source:'aka',query:'码头在修路'}},'嗯'
+  ];
+  const {open,requests}=await fixture(t,(res,_,n)=>answer(res,typeof outputs[n-1]==='string'?outputs[n-1]:JSON.stringify(outputs[n-1])));
+  const c=open();
+  const first=await c.call(chat('我只喝花茶'));
+  await c.call(chat('码头在修路'));
+  assert.ok(savedContext(requests[1]).handoffs.some(v=>v.id===first.memory.id));
+  await memory(c,'forget',{id:first.memory.id});
+  await c.call(chat('查一下之前的话'));
+  const ctx=savedContext(requests.at(-1));
+  assert.equal(ctx.openTopics[0].quotes.user,'码头在修路');
+  assert.equal(ctx.lookups[0].aka.messages[0].text,'码头在修路');
+  assert.ok(!JSON.stringify(requests.at(-1)).includes('只喝花茶'));
+});
+
+test('nine interruptions keep every original while a unique quote can cite a pending input',async t=>{
+  let ready;
+  const {open,requests}=await fixture(t,(res,_,n)=>{
+    if(n<10){ready.resolve();return;}
+    answer(res,JSON.stringify({reply:'知道了',memory:{summary:'喜欢话剧',quote:'我每周都去看话剧'}}));
+  });
+  const c=open();
+  for(let i=1;i<=9;i++){
+    ready=Promise.withResolvers();
+    const text=i===8?'我每周都去看话剧':'暂存'+i;
+    const paused=assert.rejects(c.call(chat(text)),/paused/);
+    await ready.promise;
+    await c.call({op:'pause',session:'a'});await paused;
+  }
+  await c.call(chat('一般是周日'));
+  const full=(await c.call({op:'transcript',session:'a',filter:{role:'user'}})).messages;
+  assert.equal(full.length,10);
+  assert.equal(full.at(-1).text,'暂存1');
+  const ctx=savedContext(requests.at(-1));
+  assert.equal(ctx.interruptedTurns.length,8);
+  const source=(await memory(c,'recall',{query:'喜欢话剧'})).memories[0].source;
+  assert.equal(source.messageId,full.find(m=>m.text===source.quote).id);
+  assert.equal(source.messageId,ctx.interruptedTurns.at(-2).messageId);
+});
+
+test('explicit re-entry creates a new visible memory without reactivating the forgotten chain',async t=>{
+  const {open}=await fixture(t,()=>{});
+  const c=open();
+  const a=(await memory(c,'remember',{text:'只喝花茶'})).saved;
+  const b=(await memory(c,'remember',{text:'改喝绿茶',supersedes:a.id})).saved;
+  await memory(c,'forget',{id:b.id});
+  const fresh=(await memory(c,'remember',{text:a.summary})).saved;
+  await c.close();
+  const again=open();
+  assert.deepEqual((await memory(again,'recall',{query:a.summary})).memories.map(m=>m.id),[fresh.id]);
+  assert.equal((await memory(again,'as_of',{id:a.id,at:a.recordedAt})).active,false);
+});
+
+test('sharing disabled while a manual reflection is waiting prevents publication',async t=>{
+  const entered=Promise.withResolvers(),resume=Promise.withResolvers();
+  const {open}=await fixture(t,async res=>{entered.resolve();await resume.promise;answer(res,JSON.stringify({action:'say',text:'你好'}))});
+  const c=open(), pending=think(c);
+  await entered.promise;
+  await c.call({op:'autonomy',session:'a',seconds:0,sharing:false});
+  resume.resolve();
+  assert.equal((await pending).action,'silent');
+  assert.deepEqual((await history(c)).turns,[]);
+});
+
+test('a completed project remains available after restart until its verified result is shared',async t=>{
+  let action={action:'pursue',title:'速写',progress:'练习了逆光构图',next:'',status:'done'};
+  const {open,requests}=await fixture(t,res=>answer(res,JSON.stringify(action)));
+  let c=open();
+  const {projectId}=await think(c);
+  await c.close();c=open();action={action:'silent'};await think(c);
+  const ctx=savedContext(requests.at(-1));
+  assert.equal(ctx.frontier.completedProjects[0].id,projectId);
+  const src=ctx.shareSources.find(v=>v.id===projectId);
+  action={action:'share',text:'我练习了逆光构图。',evidence:src.key,quote:src.excerpt};
+  assert.equal((await think(c)).reply,action.text);
+  action={action:'silent'};await think(c);
+  assert.ok(!savedContext(requests.at(-1)).shareSources.some(v=>v.id===projectId));
+});
+
+test('social and cited drafts require separate review, reject unsupported claims and fail closed',async t=>{
+  let action={action:'pursue',title:'摄影',progress:'比较不同光线',next:'构图'};
+  const decisions=[{verdict:'withhold'},{verdict:'withhold'},{verdict:'supported',sourceKey:'wrong'},{action:'say',text:'invalid'},{verdict:'social'}];
+  const {open,requests,reviews}=await fixture(t,res=>answer(res,JSON.stringify(action)),()=>decisions.shift());
+  const c=open();await think(c);
+  action={action:'say',text:'你昨天说要去月球'};
+  assert.equal((await think(c)).action,'silent');
+  const src=savedContext(requests.at(-1)).shareSources[0];
+  action={action:'share',evidence:src.key,text:'你承诺给我买相机',quote:'光'};
+  assert.equal((await think(c)).action,'silent');
+  assert.equal(reviews[1].source.speaker,'assistant');
+  assert.equal(reviews[1].source.excerpt,'比较不同光线');
+  assert.equal(reviews[1].source.quote,'光');
+  assert.equal((await think(c)).action,'silent');
+  action={action:'say',text:'你好呀'};
+  assert.equal((await think(c)).action,'silent');
+  assert.equal((await think(c)).reply,action.text);
+  assert.deepEqual((await history(c)).turns.map(t=>t.reply),[action.text]);
+});
+
+test('rest mode excludes unobserved time between two process observations',async t=>{
+  const {open,requests,root}=await fixture(t,res=>answer(res,'收到'));
+  let c=open();
+  await c.call({op:'autonomy',session:'desktop',sleeping:true});
+  await c.call(chat('休息','desktop'));await c.close();
+  const {DatabaseSync}=await import('node:sqlite');
+  const db=new DatabaseSync(join(root,'dialogue.sqlite3'));
+  db.exec("UPDATE life_clock SET seen=unixepoch()-259200; UPDATE routine SET started=unixepoch()-259250 WHERE kind='rest'");
+  db.close();c=open();
+  await c.call({op:'autonomy',session:'desktop',sleeping:false});
+  await c.call(chat('回来了','desktop'));
+  const ctx=savedContext(requests.at(-1));
+  assert.ok(ctx.runtimeObservations.unobservedSecondsBeforeOpen>=259200);
+  const gap=ctx.routine.intervals.find(v=>v.activity==='unobserved');
+  assert.ok(gap.end && gap.start);
+  const rest=ctx.routine.intervals.filter(v=>v.activity==='rest');
+  assert.ok(rest.some(v=>v.end===gap.start));
+  assert.ok(rest.some(v=>v.start===gap.end));
+});
+
+test('verified snapshots preserve later withdrawals and restore only to a new profile', async t => {
+  const {open, root} = await fixture(t, res=>answer(res,'ok'));
+  const core = open();
+  await memory(core,'persona',{text:'identity A'});
+  const first=(await memory(core,'remember',{text:'old preference'})).saved;
+  const {name}=await core.call({op:'snapshot'});
+  assert.ok((await core.call({op:'snapshots'})).includes(name));
+  await memory(core,'persona',{text:'identity B'});
+  assert.equal((await core.call({op:'persona_history'}))[0].text,'identity A');
+  const corrected=(await memory(core,'remember',{text:'new preference',supersedes:first.id})).saved;
+  const versions=await memory(core,'versions',{id:corrected.id});
+  assert.deepEqual(versions.map(x=>x.summary),['new preference','old preference']);
+  const reverted=(await memory(core,'remember',{text:versions[1].summary,supersedes:corrected.id})).saved;
+  assert.equal((await memory(core,'recall',{query:'old preference'})).memories[0].id,reverted.id);
+  await memory(core,'forget',{id:reverted.id});
+  await assert.rejects(memory(core,'versions',{id:reverted.id}),/inactive_memory/);
+  await assert.rejects(core.call({op:'restore_snapshot',name:'../aka.sqlite3'}),/unknown_snapshot/);
+  const {directory}=await core.call({op:'restore_snapshot',name});
+  assert.notEqual(directory,root);
+  const restored=openCore(exe,directory);
+  try {
+    assert.deepEqual((await memory(restored,'recall',{query:'preference'})).memories,[]);
+    const identity=async c=>(await c.snapshot()).documents.find(d=>d.key==='workspace/CONSTITUTION.md').text;
+    assert.equal(await identity(core),'identity B');
+    assert.equal(await identity(restored),'identity A');
+  } finally {await restored.close();}
+  const {writeFileSync}=await import('node:fs');
+  writeFileSync(join(root,'memory-snapshots',name),'broken');
+  await assert.rejects(core.call({op:'restore_snapshot',name}),/snapshot_failed/);
+});
+
+test('private project work persists across days, shares require matching evidence and are deduplicated', async t=>{
+  let decision={action:'pursue',title:'摄影',progress:'比较了两种取景思路',next:'研究光线'};
+  const {open,root,requests}=await fixture(t,(res)=>answer(res,JSON.stringify(decision)));
+  let core=open();
+  const reflect=()=>core.call({op:'think',session:'desktop'});
+  const sharing=sharing=>core.call({op:'autonomy',session:'desktop',sharing});
+  await sharing(false);
+  const {projectId}=await reflect();
+  assert.ok(projectId);
+  decision={action:'say',text:'打招呼'};
+  assert.equal((await reflect()).action,'silent');
+  assert.equal((await history(core,'desktop')).turns.length,0);
+  await core.close();
+  const {DatabaseSync}=await import('node:sqlite');
+  const db=new DatabaseSync(join(root,'dialogue.sqlite3'));
+  db.exec("UPDATE life_clock SET seen=unixepoch()-259200;UPDATE life_reflection SET finished=NULL,outcome=NULL");
+  db.close();
+  core=open();
+  await sharing(true);
+  decision={action:'pursue',id:projectId,title:'摄影',progress:'整理了顺光和逆光的差异',next:'试试侧光'};
+  assert.equal((await reflect()).projectId,projectId);
+  const before=savedContext(requests.at(-1));
+  assert.ok(before.runtimeObservations.unobservedSecondsBeforeOpen>=259200);
+  assert.equal(before.runtimeObservations.lastBackgroundAttempt.finishedAtUnix,null);
+  assert.equal(before.frontier.projects[0].nextStep,'研究光线');
+  decision={action:'share',text:'伪造的分享',evidence:'unknown',quote:'猜测'};
+  assert.equal((await reflect()).action,'silent');
+  const src=savedContext(requests.at(-1)).shareSources.find(s=>s.id===projectId);
+  assert.equal(src.excerpt,'整理了顺光和逆光的差异');
+  decision={...decision,evidence:src.key};
+  assert.equal((await reflect()).action,'silent');
+  decision={...decision,quote:'顺光和逆光',text:'你喜欢哪种光线？'};
+  assert.equal((await reflect()).reply,decision.text);
+  await core.close();
+  core=open();
+  decision.text='再换一种措辞';
+  assert.equal((await reflect()).action,'silent');
+  assert.deepEqual((await history(core,'desktop')).turns.map(v=>v.reply),['你喜欢哪种光线？']);
+  assert.equal((await core.call({op:'snapshots'})).some(s=>s.endsWith('-daily.sqlite3')),true);
+});
+
+test('relationship shares use a live shared intention and stop after it closes', async t => {
+  let decision={action:'silent'};
+  const {open,requests}=await fixture(t,res=>answer(res,JSON.stringify(decision)));
+  const core=open();
+  const plan=(await memory(core,'plan',{kind:'shared',text:'约好分享游记'})).saved;
+  await think(core);
+  const item=savedContext(requests.at(-1)).shareSources.find(v=>v.kind==='intention');
+  assert.equal(item.id,plan.id);
+  decision={action:'share',evidence:item.key,quote:'分享游记',text:'要一起看看游记吗？'};
+  await memory(core,'update',{id:plan.id,status:'done'});
+  assert.equal((await think(core)).action,'silent');
+  assert.deepEqual((await history(core)).turns,[]);
+});
+
+test('private reflection refuses tools outside its declared scope even when the model requests them',async t=>{
+  const {open,requests}=await fixture(t,(res,_,n)=>{
+    if(n>1)return answer(res,JSON.stringify({action:'silent'}));
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({choices:[{finish_reason:'tool_calls',message:{role:'assistant',content:null,
+      tool_calls:[{id:'mount',type:'function',function:{name:'tools_mount',arguments:'{"groups":["browser"]}'}}]}}]}));
+  });
+  const old=process.env.AKA_AGENT_TOOLS;
+  process.env.AKA_AGENT_TOOLS='1';
+  let core;
+  try{core=open();}finally{if(old==null)delete process.env.AKA_AGENT_TOOLS;else process.env.AKA_AGENT_TOOLS=old;}
+  assert.equal((await think(core)).action,'silent');
+  assert.ok(requests[0].body.tools.some(t=>t.function.name==='project_update'));
+  assert.ok(!requests[0].body.tools.some(t=>t.function.name==='tools_mount'));
+  assert.equal(JSON.parse(requests[1].body.messages.at(-1).content).error,'private_reflection_only');
+});
+
+test('transcript spans recent windows, stays session-local and clears on request', async t => {
+  const { open } = await fixture(t, (res, _, n) => answer(res, '答' + n));
+  const client = open();
+  for (let i = 0; i < 26; i++) await client.call(chat('原话' + i));
+  assert.equal((await history(client)).turns.length, 24);
+  await client.close();
+  const next = open();
+  const query = (filter, session = 'a') => next.call({ op:'transcript', session, filter });
+  const first = await query({ role:'user' });
+  assert.equal(first.messages.length, 25);
+  const last = await query({ role:'user', offset:first.nextOffset });
+  assert.deepEqual(last.messages.map(m => m.text), ['原话0']);
+  const { id, ts } = last.messages[0];
+  assert.ok(ts);
+  assert.equal((await query({ id })).messages[0].text, '原话0');
+  assert.deepEqual((await query({}, 'b')).messages, []);
+  await next.call({ op:'clear', session:'a', revision:(await history(next)).revision });
+  assert.deepEqual((await query({})).messages, []);
+});
+
+test('only requested archive excerpts reach the model and local clear preserves Coop', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const filter = { source:'coop', since:'2025-03-08', until:'2025-03-08', query:'晴天', role:'user' };
+  const { open, requests, root } = await fixture(t, (res, _, n) => answer(res, n === 1 ?
+    JSON.stringify({ memory_request:{ op:'history_search', ...filter } }) :
+    JSON.stringify({ reply:'查到了', memory:{ summary:'散步约定', messageId:'k', quote:'晴天去散步' } })));
+  const db = new DatabaseSync(join(root, 'coop-history.sqlite3'));
+  db.exec(`CREATE TABLE batch(complete INTEGER); INSERT INTO batch VALUES(1);
+    CREATE TABLE messages(seq INTEGER PRIMARY KEY,key TEXT,role TEXT,ts TEXT,text TEXT,images INTEGER,cursor INTEGER);
+    INSERT INTO messages VALUES(1,'k','user','2025-03-08T11:00:00+08:00','晴天去散步',0,10),
+    (2,'r','assistant','2025-03-08T11:01:00+08:00','晴天去爬山',0,11);`);
+  db.close();
+  const client = open();
+  await client.call(chat('还记得当时说过什么吗', 'desktop'));
+  assert.ok(!JSON.stringify(requests[0]).includes('晴天去散步'));
+  assert.deepEqual(savedContext(requests[1]).lookups[0].coop.messages.map(m => m.text), ['晴天去散步']);
+  await client.call({ op:'clear', session:'desktop', revision:1 });
+  const cmd = { op:'transcript', session:'desktop', filter:{ ...filter, cursor:10 } };
+  const [item] = (await memory(client,'recall',{ query:'散步约定' })).memories;
+  assert.equal(item.source.origin, 'coop');
+  assert.equal(item.source.quote, '晴天去散步');
+  assert.equal((await client.call(cmd)).messages[0].id, item.source.messageId);
+  await assert.rejects(client.call({ ...cmd, session:'a' }), /invalid_history_source/);
+});
+
+test('interjections pass the actual words to the model in order and discard obsolete replies', async t => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  const { open, requests } = await fixture(t, (res, _, n) => {
+    if (n === 1) return first.resolve();
+    if (n === 2) return second.resolve();
+    answer(res, '好的');
+  });
+  const client = open();
+  const send = text => client.call({ op: 'interject', session: 'a', text });
+  const a = assert.rejects(send('找个吃饭的地方'), /interrupted/);
+  await first.promise;
+  const b = assert.rejects(send('别太辣'), /interrupted/);
+  await second.promise;
+  assert.equal((await send('先不找了，换个话题吧')).reply, '好的');
+  await Promise.all([a,b]);
+  assert.deepEqual(savedContext(requests[2]).interruptedTurns.map(q => q.text), ['找个吃饭的地方','别太辣']);
+  assert.equal(requests[2].body.messages.at(-1).content, '先不找了，换个话题吧');
+  const turns = (await history(client)).turns;
+  assert.equal(turns.length, 1);
+  const page = await client.call({ op:'transcript', session:'a', filter:{} });
+  assert.deepEqual(page.messages.map(m => m.text), ['好的','先不找了，换个话题吧','别太辣','找个吃饭的地方']);
+  assert.deepEqual(turns[0].text.split('\n'), ['找个吃饭的地方','别太辣','先不找了，换个话题吧']);
+  await send('继续');
+  assert.equal(savedContext(requests[3]).interruptedTurns, undefined);
+});
+
+test('pause survives restart without automatically repeating work, stays local and respects clear', async t => {
+  const first = Promise.withResolvers(), again = Promise.withResolvers();
+  const { open, requests } = await fixture(t, (res, _, n) => {
+    if (n === 1) return first.resolve();
+    if (n === 4) return again.resolve();
+    answer(res, '好');
+  });
+  const client = open();
+  const a = assert.rejects(client.call(chat('等会再聊')), /paused/);
+  await first.promise;
+  assert.equal((await client.call({ op:'pause',session:'other' })).paused,false);
+  assert.equal((await client.call({ op:'pause',session:'a' })).paused,true);
+  await a;
+  await client.close();
+  const next=open();
+  await next.call(chat('你好','b'));
+  assert.equal(savedContext(requests[1]).interruptedTurns,undefined);
+  await next.call(chat('接着刚才的'));
+  assert.equal(savedContext(requests[2]).interruptedTurns[0].text,'等会再聊');
+  const b=assert.rejects(next.call(chat('未完成')), /paused/);
+  await again.promise;
+  await next.call({ op:'pause',session:'a' });
+  await b;
+  await next.call({op:'clear',session:'a',revision:1});
+  await next.call(chat('你好'));
+  assert.equal(savedContext(requests[4]).interruptedTurns,undefined);
+});
+
+test('open topics follow the conversation across trimming, a pause and restart until individually closed', async t => {
+  const quotes = [{ user: '今天有个趣事', assistant: '发生什么了？' }, { user: '画还没画完' }];
+  const { open, requests } = await fixture(t, (res, body, n) => {
+    const text = body.messages.at(-1).content;
+    if (n === 1) {
+      const packet = JSON.stringify({ reply: '发生什么了？', topics: { open: quotes } });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      return res.end(delta(packet.slice(0, 4)) + delta(packet.slice(4)) + 'data: [DONE]\n\n');
+    }
+    if (text === '趣事不聊了') {
+      const { openTopics } = savedContext({ body });
+      return answer(res, JSON.stringify({ reply: '好呀。', topics: { close: [openTopics[0].id] } }));
+    }
+    answer(res, '好');
+  });
+  const client = open(), parts = [];
+  await client.call(stream('今天有个趣事，画还没画完'), { onDelta: s => parts.push(s) });
+  assert.deepEqual(parts, ['发生什么了？']);
+  for (let i = 0; i < 25; i++) await client.call(chat('换个话题' + i));
+  assert.ok(!JSON.stringify(await history(client)).includes('趣事'));
+  assert.deepEqual((await client.snapshot()).documents, []);
+  await client.close();
+  const next = open();
+  await next.call(chat('你好', 'other'));
+  assert.equal(savedContext(requests.at(-1)).openTopics, undefined);
+  await next.call(chat('趣事不聊了'));
+  const before = savedContext(requests.at(-1)).openTopics;
+  assert.deepEqual(before.map(t => t.quotes), quotes);
+  assert.ok(before.every(t => Number.isFinite(Date.parse(t.at))));
+  await next.call(chat('继续'));
+  assert.deepEqual(savedContext(requests.at(-1)).openTopics, [before[1]]);
+  await next.call({ op: 'clear', session: 'a', revision: (await history(next)).revision });
+  await next.call(chat('重新开始'));
+  assert.equal(savedContext(requests.at(-1)).openTopics, undefined);
+});
+
+test('topic and memory writes share the turn and respect withdrawal', async t => {
+  const quote = '想聊一聊那本书';
+  const { open, requests } = await fixture(t, (res, _, n) => answer(res, n === 1
+    ? JSON.stringify({ reply: '好呀', topics: { open: [{ user: quote }] }, memory: { summary: quote, quote } })
+    : '好'));
+  const client = open();
+  const result = await client.call(chat(quote));
+  await client.call(chat('然后呢'));
+  assert.equal(savedContext(requests.at(-1)).openTopics[0].quotes.user, quote);
+  await memory(client, 'forget', { id: result.memory.id });
+  await client.call(chat('换个话题'));
+  assert.equal(savedContext(requests.at(-1)).openTopics, undefined);
+});
+
+test('routine keeps overlapping rest and movement and gives the next message the direct reply gap', async t => {
+  const { open, requests } = await fixture(t, res => answer(res, 'ok'));
+  const client = open();
+  const session = 'desktop';
+  const now = Math.floor(Date.now() / 1000);
+  const day = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  await client.call({ op: 'autonomy', session, sleeping: true });
+  await client.call({ op: 'walk', session, started: now - 10, ended: now, running: false });
+  await client.call({ op: 'autonomy', session, sleeping: false });
+  await client.call(chat('first', session));
+  await client.close();
+  const next = open();
+  await next.call({ op: 'desktop', session, text: 'touch' });
+  await next.call(chat('second', session));
+  const read = i => savedContext(requests[i]).routine;
+  assert.equal(read(0).secondsSinceLastDirectReply, undefined);
+  assert.equal(read(1).newUserMessage, false);
+  assert.equal(read(2).newUserMessage, true);
+  assert.ok(read(2).secondsSinceLastDirectReply >= 0);
+  const { intervals } = await next.call({ op: 'routine', session, day });
+  assert.ok(intervals.some(i => i.activity === 'rest' && i.end));
+  assert.ok(intervals.some(i => i.activity === 'walk'));
+  assert.ok(intervals.every(i => Object.keys(i).sort().join() === 'activity,end,start'));
+});
 
 test('FIFO turns use the preceding completed reply and survive a host restart outside Memory', async t => {
   const { open, root, requests, model } = await fixture(t, (res, _, n) => answer(res, '回答' + n));

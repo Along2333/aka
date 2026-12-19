@@ -145,11 +145,20 @@ fn read_foreground_title() -> Option<String> {
 
 fn is_self_window_title(title: &str) -> bool {
     let t = title.trim();
-    t.eq_ignore_ascii_case("Ayaka")
+    t.eq_ignore_ascii_case("Aka")
         || t.eq_ignore_ascii_case("Aka")
-        || t.starts_with("Ayaka ")
+        || t.starts_with("Aka ")
         || t.starts_with("Aka ")
 }
+
+#[cfg(target_os = "windows")]
+pub fn last_input_tick() -> Option<u32> {
+    let mut info = LastInputInfo { cb_size: std::mem::size_of::<LastInputInfo>() as u32, dw_time: 0 };
+    (unsafe { GetLastInputInfo(&mut info) } != 0).then_some(info.dw_time)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn last_input_tick() -> Option<u32> { Some(0) }
 
 #[cfg(target_os = "windows")]
 pub fn user_idle_seconds() -> u64 {

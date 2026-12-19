@@ -18,6 +18,7 @@ pub struct Settings {
     quiet_from: Option<String>,
     quiet_until: Option<String>,
     daily_budget: Option<u32>,
+    sharing: Option<bool>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -25,16 +26,20 @@ pub struct Settings {
 pub struct Policy {
     pub session: String,
     pub seconds: u64,
-    sleeping: bool,
+    pub(crate) sleeping: bool,
     quiet: bool,
     quiet_from: String,
     quiet_until: String,
     daily_budget: u32,
+    #[serde(default = "default_sharing")]
+    pub sharing: bool,
     day: String,
     used: u32,
     last_attempt: Option<i64>,
-    ack: Option<String>,
+    pub(crate) ack: Option<String>,
 }
+fn default_sharing() -> bool { true }
+
 impl Default for Policy {
     fn default() -> Self {
         Self {
@@ -45,6 +50,7 @@ impl Default for Policy {
             quiet_from: "22:00".into(),
             quiet_until: "08:00".into(),
             daily_budget: 3,
+            sharing: default_sharing(),
             day: String::new(),
             used: 0,
             last_attempt: None,
@@ -73,6 +79,9 @@ impl Policy {
         }
         if let Some(b) = s.sleeping {
             self.sleeping = b;
+        }
+        if let Some(sharing) = s.sharing {
+            self.sharing = sharing;
         }
         if let Some(b) = s.quiet {
             self.quiet = b;
@@ -121,6 +130,11 @@ impl Policy {
         true
     }
     pub fn pending(&self, db: &Dialogues) -> Reply {
+        if db.0.table_exists(None,"life_share").map_err(|_|"life_storage_error")? {
+            if let Some(value) = db.latest_share(&self.session, chrono::Utc::now().timestamp())? {
+                return Ok(if value["id"].as_str() == self.ack.as_deref() { json!(null) } else { value });
+            }
+        }
         let h = db.load(&self.session)?;
         if let Some(turn) = h.turns.last() {
             if turn.delivery_id.is_some() && turn.delivery_id != self.ack {

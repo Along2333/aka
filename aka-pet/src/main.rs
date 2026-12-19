@@ -11,6 +11,7 @@ mod host;
 #[path = "model-text.rs"]
 mod model_text;
 mod settings;
+mod takeover;
 
 use desktop::{get_spatial_state, move_window, pointer, spatial_snapshot, take_release_velocity};
 use host::Client;
@@ -806,15 +807,20 @@ async fn trigger_think(
         .unwrap()
         .clone()
         .ok_or_else(|| "offline".to_owned())?;
-    let res = tauri::async_runtime::spawn_blocking(move || {
-        let mut core = client.lock().map_err(|_| "core_busy".to_owned())?;
-        let r = core.call(json!({"op":"think","session":"desktop"}))?;
-        let _ = core.take_activities();
-        Ok::<Value, String>(r)
-    })
-    .await
-    .map_err(|_| "worker".to_owned())??;
+    let pending = {
+        let core = client.lock().map_err(|_| "core_busy".to_owned())?;
+        core.port.start(json!({"op":"think","session":"desktop"}))?
+    };
+    let res = tauri::async_runtime::spawn_blocking(move || pending.finish(|_| {}))
+        .await.map_err(|_| "worker".to_owned())??;
     if let Some(reply) = res["reply"].as_str() {
+        if !state.core.lock().unwrap().as_ref().is_some_and(|active| Arc::ptr_eq(active,&client)) {
+            return Ok(json!({"action":"silent"}));
+        }
+        let mut core = client.lock().map_err(|_| "core_busy".to_owned())?;
+        if core.call(json!({"op":"runtime"}))?["policy"]["sharing"] != true {
+            return Ok(json!({"action":"silent"}));
+        }
         let _ = app.emit("pet-command", json!({"kind":"say","value":reply}));
     }
     Ok(res)
@@ -854,6 +860,24 @@ async fn update_plan(
     })
     .await
     .map_err(|_| "worker".to_owned())?
+}
+
+#[tauri::command]
+async fn life_settings(state: tauri::State<'_, AppState>, action: String, value: Option<String>) -> Result<Value, String> {
+    let command = match action.as_str() {
+        "sharing" => json!({"op":"autonomy","session":"desktop","sharing":value.as_deref()==Some("true")}),
+        "versions" => json!({"op":"memory","action":"versions","id":value}),
+        "personas" => json!({"op":"persona_history"}),
+        "snapshot" => json!({"op":"snapshot"}),
+        "list" => json!({"op":"snapshots"}),
+        "restore" => json!({"op":"restore_snapshot","name":value}),
+        _ => return Err("unknown_action".into()),
+    };
+    let client = state.core.lock().unwrap().clone().ok_or_else(||"offline".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut core = client.lock().map_err(|_|"core_busy".to_owned())?;
+        core.call(command)
+    }).await.map_err(|_|"worker".to_owned())?
 }
 
 #[tauri::command]
@@ -909,6 +933,22 @@ async fn reflection_inbox(
         let _ = app.emit("chat-updated", ());
     }
     Ok(result)
+}
+
+#[tauri::command]
+async fn search_history(filter: Value, state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    let client = state
+        .core
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "offline".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut core = client.lock().map_err(|_| "core_busy".to_owned())?;
+        core.call(json!({"op":"transcript","filter":filter,"session":"desktop"}))
+    })
+    .await
+    .map_err(|_| "worker".to_owned())?
 }
 
 #[tauri::command]
@@ -1182,6 +1222,21 @@ async fn report_physics(
 }
 
 #[tauri::command]
+async fn pause_chat(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    let client = state.core.lock().unwrap().clone().ok_or_else(|| "offline".to_owned())?;
+    let pending = {
+        let core = client.lock().map_err(|_| "core_busy".to_owned())?;
+        let epoch = takeover::begin();
+        let pending = core.port.start(json!({"op":"pause","session":"desktop"}))?;
+        let _ = app.emit("chat-running", json!({"epoch":epoch,"busy":false}));
+        browser::dismiss_question();
+        pending
+    };
+    tauri::async_runtime::spawn_blocking(move || pending.finish(|_| {}))
+        .await.map_err(|_| "worker".to_owned())?
+}
+
+#[tauri::command]
 async fn chat(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
@@ -1216,10 +1271,24 @@ async fn chat(
             cmd["images"] = json!(img_list);
         }
     }
-    let reply = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+    let (pending, epoch) = {
         let mut core = client.lock().map_err(|_| "core_busy".to_owned())?;
-        let result = core.call(cmd)?;
         let _ = core.take_activities();
+        let epoch = if cmd["op"] == "chat" {
+            let epoch = takeover::begin();
+            cmd["op"] = json!("interject");
+            cmd["epoch"] = json!(epoch);
+            Some(epoch)
+        } else { None };
+        let pending = core.port.start(cmd)?;
+        if let Some(epoch) = epoch {
+            browser::dismiss_question();
+            let _ = app.emit("chat-running", json!({"epoch":epoch,"busy":true}));
+        }
+        (pending, epoch)
+    };
+    let reply = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let result = pending.finish(|_| {})?;
         if let Some(reply) = result["reply"].as_str() {
             return Ok(reply.to_owned());
         }
@@ -1229,7 +1298,17 @@ async fn chat(
         Ok("…".to_string())
     })
     .await
-    .map_err(|_| "worker".to_owned())??;
+    .map_err(|_| "worker".to_owned())?;
+    if let Some(epoch) = epoch {
+        if !takeover::current(epoch) {
+            if matches!(&reply, Err(code) if code == "paused") {
+                return Err("paused".into());
+            }
+            return Err("interrupted".into());
+        }
+        let _ = app.emit("chat-running", json!({"epoch":epoch,"busy":false}));
+    }
+    let reply = reply?;
     let _ = app.emit("chat-updated", json!({ "updated": true }));
     Ok(reply)
 }
@@ -1364,6 +1443,24 @@ async fn poll_alarms(
 #[tauri::command]
 fn list_user_stickers(state: tauri::State<'_, AppState>) -> Vec<Value> {
     scan_user_stickers(&state.root.join("stickers"))
+}
+
+#[tauri::command]
+async fn get_routine(state: tauri::State<'_, AppState>, day: String, offset: u32) -> Result<Value, String> {
+    let client = state.core.lock().unwrap().clone().ok_or_else(|| "offline".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut core = client.lock().map_err(|_| "core_busy".to_owned())?;
+        core.call(json!({"op":"routine","session":"desktop","day":day,"offset":offset}))
+    }).await.map_err(|_| "join_error".to_owned())?
+}
+
+#[tauri::command]
+async fn record_walk(state: tauri::State<'_, AppState>, started: i64, ended: i64, running: bool) -> Result<Value, String> {
+    let client = state.core.lock().unwrap().clone().ok_or_else(|| "offline".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut core = client.lock().map_err(|_| "core_busy".to_owned())?;
+        core.call(json!({"op":"walk","session":"desktop","started":started,"ended":ended,"running":running}))
+    }).await.map_err(|_| "join_error".to_owned())?
 }
 
 #[tauri::command]
@@ -1564,6 +1661,7 @@ fn main() {
             ready,
             quit,
             chat,
+            pause_chat,
             pointer,
             get_spatial_state,
             move_window,
@@ -1592,8 +1690,10 @@ fn main() {
             trigger_think,
             save_persona,
             update_plan,
+            life_settings,
             set_autonomy,
             reflection_inbox,
+            search_history,
             get_chat_history,
             clear_history,
             open_data_dir,
@@ -1605,6 +1705,8 @@ fn main() {
             answer_pet_ask,
             poll_alarms,
             list_user_stickers,
+            record_walk,
+            get_routine,
             get_frontier_state,
             consolidate_frontier,
             forget_frontier_item,

@@ -7,13 +7,18 @@ mod frontier;
 mod growth;
 mod intentions;
 mod journal;
+mod life;
+mod recovery;
 mod mind;
 mod model;
 #[path = "model-text.rs"]
 mod model_text;
 mod notes;
+mod routine;
 mod runtime;
 mod store;
+mod topics;
+mod transcript;
 
 use runtime::{Inbox, Runtime};
 use serde_json::{json, Value};

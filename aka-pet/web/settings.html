@@ -95,7 +95,25 @@
           当前处于离线模式。请先在「模型与连接」中连接服务，即可查看历史对话并直接与桌宠聊天。
         </div>
         <div class="chat-shell" id="chatShell">
-          <div class="chat-log" id="chatLog" role="log" aria-live="polite" data-i18n-skip></div>
+          <div class="history-tools">
+            <button class="btn btn--tinted" id="historyToggle" aria-expanded="false" aria-controls="historyPanel">查找聊天记录</button>
+          </div>
+          <div class="chat-shell" id="historyPanel" hidden>
+            <form class="history-tools" id="historyForm">
+              <select class="select-field" id="historySource" aria-label="记录来源"><option value="aka">Aka</option><option value="coop">Coop 旧记录</option></select>
+              <input class="text-field" id="historyQuery" type="search" placeholder="搜索原话" aria-label="搜索原话" maxlength="240">
+              <input class="text-field" id="historyDate" type="date" aria-label="聊天日期">
+              <select class="select-field" id="historyRole" aria-label="发言者"><option value="">所有人</option><option value="user">你</option><option value="assistant">桌宠</option></select>
+              <button class="btn btn--tinted">查询</button>
+            </form>
+            <div class="chat-log" id="historyResults" aria-live="polite"></div>
+            <div class="history-tools">
+              <button class="btn btn--secondary" id="historyNewer">较新记录</button>
+              <span class="row-sub" id="historyPage"></span>
+              <button class="btn btn--secondary" id="historyOlder">较早记录</button>
+            </div>
+          </div>
+          <div class="chat-log" id="chatLog" role="log" aria-live="polite"></div>
           <div class="chat-compose-wrap">
             <div class="chat-sticker-tray" id="chatStickerTray" hidden role="listbox" aria-label="选择表情">
               <div class="chat-sticker-grid" id="chatStickerGrid"></div>
@@ -110,6 +128,7 @@
                 </svg>
               </button>
               <textarea class="text-field text-field--grow chat-textarea" id="chatInput" rows="1" autocomplete="off" placeholder="和桌宠聊天，或输入 /act 招手、/remember …"></textarea>
+              <button class="btn btn--secondary" type="button" id="chatPauseBtn" hidden>暂停</button>
               <button class="btn btn--prominent" id="chatSendBtn" type="submit">发送</button>
             </form>
           </div>
@@ -444,6 +463,20 @@
           当前处于离线模式。请先在「模型与连接」中连接服务，即可管理个人打算与自主思考。
         </div>
         <div id="plansContent">
+          <p class="section-label">作息表</p>
+          <section class="group" aria-label="作息表">
+            <div class="row routine-toolbar">
+              <input id="routineDay" class="text-field" type="date" aria-label="记录日期">
+              <button type="button" class="btn btn--secondary" id="routineToday">今天</button>
+              <button type="button" class="btn btn--secondary" id="routineRefresh">刷新</button>
+            </div>
+            <div id="routineRows" aria-live="polite"></div>
+            <div class="row" id="routinePager" hidden>
+              <button type="button" class="btn btn--secondary" id="routinePrev">较新记录</button>
+              <button type="button" class="btn btn--secondary" id="routineNext">较早记录</button>
+            </div>
+          </section>
+          <p class="footnote">按本地时间记录，活动可以重叠。休息表示开启了休息模式，空白时段没有记录。</p>
           <p class="section-label">自主思考</p>
           <div class="group">
             <div class="row">
@@ -461,6 +494,13 @@
               <button class="switch" id="autoSwitch" type="button" role="switch" aria-checked="false" aria-label="空闲时自动思考"></button>
             </div>
             <div class="row">
+              <div class="row-main">
+                <div class="row-title">允许思考后主动说话</div>
+                <div class="row-sub">关闭后仍可整理记忆、继续兴趣项目。已排队的分享会取消。</div>
+              </div>
+              <button class="switch" id="shareSwitch" type="button" role="switch" aria-checked="false" aria-label="允许思考后主动说话" disabled></button>
+            </div>
+            <div class="row">
               <div class="row-main"><div class="row-title">首次空闲等待时间</div></div>
               <select class="select-field" id="autoSecondsSelect" aria-label="首次空闲等待时间">
                 <option value="600">10 分钟</option>
@@ -470,7 +510,7 @@
               </select>
             </div>
           </div>
-          <p class="footnote">自主思考使用当前模型服务，可能产生调用费用；模型不会修改人格、撤回记忆或关闭打算。</p>
+          <p class="footnote">自主思考会使用当前模型服务。准备开口时会再核对一次内容，可能产生额外调用费用。</p>
 
           <section id="learningSection" hidden>
             <p class="section-label" id="learningTitle"></p>
@@ -581,6 +621,9 @@
             </div>
           </div>
 
+          <div class="group">
+            <button class="btn btn--row-action" id="personaVersionsBtn">查看人格历史版本</button>
+          </div>
           <p class="section-label" id="profileHeader">本地资料</p>
           <div class="group">
             <div class="stat-grid">
@@ -607,6 +650,16 @@
           </div>
 
           <div class="group">
+            <div class="row">
+              <div class="row-main">
+                <div class="row-title">本地记忆备份</div>
+                <div class="row-sub" id="backupStatus">运行时每日保存一份明文快照，保存在资料目录的 memory-snapshots 中。聊天库与密钥单独保管。</div>
+              </div>
+              <div class="row-actions">
+                <button class="btn btn--tinted" id="snapshotBtn">立即备份</button>
+                <button class="btn btn--secondary" id="restoreBtn">按日期恢复</button>
+              </div>
+            </div>
             <button class="btn btn--row-action" id="clearHistoryBtn" type="button">清空当前对话历史</button>
           </div>
         </div>

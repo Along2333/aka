@@ -47,6 +47,7 @@ pub struct ToolBridge {
     client: Client,
     url: String,
     token: String,
+    pub epoch: u64,
 }
 
 impl ToolBridge {
@@ -76,7 +77,7 @@ impl ToolBridge {
             .no_proxy()
             .build()
             .ok()?;
-        Some(Self { client, url, token })
+        Some(Self { client, url, token, epoch: 0 })
     }
 
     pub async fn call(&self, tool: &str, args: &Value) -> Result<Value, String> {
@@ -84,7 +85,7 @@ impl ToolBridge {
             .client
             .post(&self.url)
             .bearer_auth(&self.token)
-            .json(&json!({ "tool": tool, "args": args }))
+            .json(&json!({ "tool": tool, "args": args, "epoch": self.epoch }))
             .send()
             .await
             .map_err(|e| format!("bridge_error: {e}"))?;
@@ -167,6 +168,13 @@ pub fn mount_tool_groups(
     })
 }
 
+pub fn background_tool(name: &str) -> bool {
+    matches!(name, "get_time" | "routine_lookup" | "history_search" | "memory_search"
+        | "memory_remember" | "memory_plan" | "memory_plan_list" | "self_affect_update"
+        | "self_model_update" | "lesson_record" | "lesson_revise" | "project_update"
+        | "curiosity_seed")
+}
+
 pub fn tool_definitions(
     has_bridge: bool,
     is_background: bool,
@@ -196,7 +204,7 @@ pub fn tool_definitions(
             "type": "function",
             "function": {
                 "name": "memory_search",
-                "description": "Search saved memories, partner details, notes, logs, and history archive.",
+                "description": "Search saved memories, partner details, notes and logs. For verbatim conversation use history_search.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -219,7 +227,9 @@ pub fn tool_definitions(
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "text": { "type": "string", "description": "One concise sentence to remember (max 600 chars)." }
+                        "text": { "type": "string", "description": "One concise sentence to remember (max 600 chars)." },
+                        "messageId":{"type":"string","description":"For a historical fact, use the exact id returned by history_search this turn, with quote. Omit for the current user message."},
+                        "quote":{"type":"string","description":"Verbatim excerpt from that message or the current user input, up to 180 characters. Exclude secrets."}
                     },
                     "required": ["text"]
                 }
@@ -467,6 +477,10 @@ pub fn tool_definitions(
         }),
     ];
 
+    if is_background {
+        tools.retain(|tool| tool["function"]["name"].as_str().is_some_and(background_tool));
+        return tools;
+    }
     if has_bridge && !is_background {
         tools.push(json!({
             "type": "function",
@@ -1288,15 +1302,38 @@ pub async fn execute_tool(
             if text.is_empty() {
                 json!({ "ok": false, "error": "empty_text" })
             } else {
-                match mind.apply(
-                    store,
-                    Action::Remember {
-                        text,
-                        supersedes: None,
-                    },
-                    None,
-                ) {
+                let saved = (|| -> crate::Reply {
+                    if context.data.as_ref().is_some_and(|d| d.get("selectedHistory").is_some()) {
+                        return Err("archive_selection_read_only");
+                    }
+                    if context.history_hits.iter().any(|m|m["interrupted"]!=true) && args.get("quote").is_none() {
+                        return Err("missing_memory_evidence");
+                    }
+                    let message = if let Some(id) = args.get("messageId") {
+                        Some(context.history_hits.iter().find(|m| m["id"] == *id)
+                            .ok_or("unknown_history_source")?)
+                    } else if let Some(q)=args["quote"].as_str().filter(|q|context.current_message.as_ref().is_some_and(|m|!m["text"].as_str().unwrap_or_default().contains(*q))) {
+                        Some(crate::transcript::interrupted_quote(&context.history_hits,q)?)
+                    } else {
+                        context.current_message.as_ref()
+                    };
+                    let source = match (message, args.get("quote")) {
+                        (Some(m), Some(q)) => Some(crate::transcript::evidence(m, q.as_str().ok_or("invalid_memory_evidence")?)?),
+                        (_, Some(_)) => return Err("invalid_memory_evidence"),
+                        (_, None) if args.get("messageId").is_some() => return Err("missing_memory_evidence"),
+                        (Some(m), None) if m["text"].as_str().is_some_and(|s|s.contains(&text)) && text.chars().count() <= 180 =>
+                            Some(crate::transcript::evidence(m, &text)?),
+                        (Some(m), None) => Some(json!({"type":"aka.chat","origin":"aka","role":"user",
+                            "messageId":m["id"],"occurredAt":m["ts"],"evidence":"inference"})),
+                        (None,None) => None,
+                    };
+                    mind.apply_sourced(store, Action::Remember { text, supersedes:None }, Some(context.revision),source)
+                })();
+                match saved {
                     Ok(saved) => {
+                        if let Some(id) = saved["saved"]["id"].as_str() {
+                            context.saved_ids.push(id.to_owned());
+                        }
                         if let Ok(rev) = store.revision() {
                             context.revision = rev;
                         }

@@ -296,6 +296,7 @@ mod platform {
                 mem::size_of::<Input>() as i32,
             );
         }
+        crate::takeover::acknowledge_input();
     }
 
     fn mouse_event(flags: u32, mouse_data: u32) -> Input {
@@ -347,6 +348,7 @@ mod platform {
     pub fn move_cursor(x: i32, y: i32) -> Value {
         unsafe {
             SetCursorPos(x, y);
+            crate::takeover::acknowledge_input();
         }
         json!({ "ok": true, "x": x, "y": y })
     }
@@ -354,6 +356,7 @@ mod platform {
     pub fn click(x: i32, y: i32, button: &str, double: bool) -> Value {
         unsafe {
             SetCursorPos(x, y);
+            crate::takeover::acknowledge_input();
         }
         thread::sleep(Duration::from_millis(25));
         let (down, up) = match button {
@@ -361,9 +364,11 @@ mod platform {
             "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
             _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
         };
+        if crate::takeover::stopped() { return json!({"ok":false,"error":"user_takeover"}); }
         send_inputs(&[mouse_event(down, 0), mouse_event(up, 0)]);
         if double {
             thread::sleep(Duration::from_millis(55));
+            if crate::takeover::stopped() { return json!({"ok":false,"error":"user_takeover"}); }
             send_inputs(&[mouse_event(down, 0), mouse_event(up, 0)]);
         }
         json!({ "ok": true, "x": x, "y": y, "button": button, "double": double })
@@ -372,16 +377,23 @@ mod platform {
     pub fn drag(from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> Value {
         unsafe {
             SetCursorPos(from_x, from_y);
+            crate::takeover::acknowledge_input();
         }
         thread::sleep(Duration::from_millis(30));
+        if crate::takeover::stopped() { return json!({"ok":false,"error":"user_takeover"}); }
         send_inputs(&[mouse_event(MOUSEEVENTF_LEFTDOWN, 0)]);
         let steps = 12;
         for i in 1..=steps {
+            if crate::takeover::stopped() {
+                send_inputs(&[mouse_event(MOUSEEVENTF_LEFTUP, 0)]);
+                return json!({"ok":false,"error":"user_takeover"});
+            }
             let t = i as f64 / steps as f64;
             let cx = (from_x as f64 + (to_x - from_x) as f64 * t).round() as i32;
             let cy = (from_y as f64 + (to_y - from_y) as f64 * t).round() as i32;
             unsafe {
                 SetCursorPos(cx, cy);
+                crate::takeover::acknowledge_input();
             }
             thread::sleep(Duration::from_millis(14));
         }
@@ -393,10 +405,12 @@ mod platform {
         if let (Some(px), Some(py)) = (x, y) {
             unsafe {
                 SetCursorPos(px, py);
+                crate::takeover::acknowledge_input();
             }
             thread::sleep(Duration::from_millis(20));
         }
         let clamped = delta.clamp(-2400, 2400);
+        if crate::takeover::stopped() { return json!({"ok":false,"error":"user_takeover"}); }
         send_inputs(&[mouse_event(MOUSEEVENTF_WHEEL, clamped as u32)]);
         json!({ "ok": true, "delta": clamped })
     }
@@ -422,6 +436,7 @@ mod platform {
             }
         }
         for chunk in batch.chunks(32) {
+            if crate::takeover::stopped() { return json!({"ok":false,"error":"user_takeover"}); }
             send_inputs(chunk);
             thread::sleep(Duration::from_millis(6));
         }
@@ -451,6 +466,7 @@ mod platform {
         for &vk in vks.iter().rev() {
             seq.push(key_vk(vk, true));
         }
+        if crate::takeover::stopped() { return json!({"ok":false,"error":"user_takeover"}); }
         send_inputs(&seq);
         json!({ "ok": true, "key": combo })
     }
@@ -1252,7 +1268,7 @@ mod tests {
         assert!(is_terminal_binary("iTerm2.app"));
         assert!(is_terminal_binary("gnome-terminal-server"));
         assert!(!is_terminal_binary("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"));
-        assert!(!is_terminal_binary("Ayaka.exe"));
+        assert!(!is_terminal_binary("Aka.exe"));
 
         assert!(opens_run_box("Win+R"));
         assert!(opens_run_box("meta + r"));

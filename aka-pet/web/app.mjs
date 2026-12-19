@@ -155,6 +155,7 @@ function startWebVoice(autoSendOnEnd = false) {
   rec.lang = asrLang && asrLang !== 'auto' ? asrLang : (navigator.language || 'zh-CN');
   rec.interimResults = true;
   rec.continuous = false;
+  if (motion.busy) pauseChat();
   const baseText = input.value ? input.value + ' ' : '';
   voiceRec = rec;
   voiceActive = true;
@@ -194,7 +195,7 @@ function startWebVoice(autoSendOnEnd = false) {
 }
 
 async function startNativeVoice(fromHotkey = false) {
-  if (nativeRecording || motion.busy) return;
+  if (nativeRecording) return;
   if (!motion.awake) sleep(false);
   clearSpeech();
   clearIdleHold();
@@ -205,6 +206,7 @@ async function startNativeVoice(fromHotkey = false) {
   bubble(fromHotkey ? '正在聆听（松开结束）…' : '正在录音，再点一次结束…', { sticky: true });
   try {
     await invoke('asr_start_recording');
+    if (motion.busy) pauseChat();
   } catch (err) {
     nativeRecording = false;
     voiceActive = false;
@@ -227,7 +229,7 @@ async function finishNativeVoice(autoSend = false) {
       return;
     }
     bubble('');
-    if (autoSend && configured && !motion.busy) {
+    if (autoSend && configured && !input.value.trim()) {
       input.value = text;
       autoSizeInput();
       composer.requestSubmit();
@@ -424,6 +426,9 @@ let moveInFlight = false;
 
 function stopWalk() {
   if (!walker) return;
+  if (configured) invoke('record_walk', {
+    started: walker.started, ended: Math.floor(Date.now() / 1000), running: walker.gait === 'run',
+  }).catch(() => {});
   walker = null;
   actor.setLocomotion?.(null, 0);
 }
@@ -455,7 +460,9 @@ async function startTaskbarMove(target, gait = 'walk') {
   } else return;
   if (Math.abs(targetWinX - sp.winX) < 14) return;
   const facing = targetWinX > sp.winX ? 1 : -1;
+  stopWalk();
   walker = {
+    started: Math.floor(Date.now() / 1000),
     x: sp.winX,
     railY: sp.railY,
     targetX: targetWinX,
@@ -1155,12 +1162,20 @@ document.addEventListener('keydown', e => {
   }
 });
 
+let chatSerial = 0;
+let chatRunning = false;
+let chatEpoch = 0;
+function pauseChat() {
+  clearAsk(true);
+  invoke('pause_chat').catch(() => bubble('暂停失败，请重试。'));
+}
+
 composer.onsubmit = async e => {
   e.preventDefault();
   setEmojiOpen(false);
   const text = input.value.trim();
   const imagesToSend = pendingImages.slice();
-  if ((!text && !imagesToSend.length) || motion.busy) return;
+  if (!text && !imagesToSend.length) return;
   if (text.startsWith('/act ')) {
     const name = text.slice(5).trim();
     if (!actor.perform?.(name, sleep)) { bubble('? ' + name); return; }
@@ -1194,7 +1209,8 @@ composer.onsubmit = async e => {
   }
   if (!configured) { bubble(ui.offline); return; }
   motion.busy = true;
-  $('#submit').disabled = true;
+  const serial = ++chatSerial;
+  clearSpeech();
   input.value = '';
   autoSizeInput();
   pendingImages = [];
@@ -1207,10 +1223,14 @@ composer.onsubmit = async e => {
   setThinkingCloud(true);
   try {
     const result = await invoke('chat', { text, images: imagesToSend.length ? imagesToSend : null });
+    if (serial !== chatSerial) return;
     actor.setActivity?.(ambientBrowserAct || null);
     speak(result);
     syncAffectEmbodiment();
   } catch (err) {
+    if (serial !== chatSerial || String(err) === 'interrupted') return;
+    if (String(err) === 'user_takeover') { bubble('已暂停电脑操作。'); return; }
+    if (String(err) === 'paused') return;
     actor.setActivity?.(ambientBrowserAct || null);
     setThinkingCloud(false);
     if (!input.value) input.value = text;
@@ -1220,12 +1240,24 @@ composer.onsubmit = async e => {
     }
     action('sad');
     const code = String(err || '').trim();
-    bubble(code ? `${ui.error} (${code})` : ui.error);
+    const errHints = {
+      model_auth_failed: '暂时无法回复：API 密钥认证失败（401/403），请检查密钥。',
+      model_insufficient_balance: '暂时无法回复：模型账户余额不足（402）。',
+      model_endpoint_not_found: '暂时无法回复：模型服务地址不存在（404），请检查 URL。',
+      model_rate_limited: '暂时无法回复：请求过于频繁（429），请稍后再试。',
+      model_request_rejected: '暂时无法回复：模型拒绝了请求（400），请打开设置点「测试连接」查看详细报错。',
+      model_timeout: '暂时无法回复：模型响应超时，请稍后再试。',
+      model_unavailable: '暂时无法回复：无法连接到模型服务，请检查网络或服务地址。',
+      invalid_model_response: '暂时无法回复：模型返回格式异常。',
+      incomplete_model_response: '暂时无法回复：模型回复被中断或不完整。',
+    };
+    bubble(errHints[code] || (code ? `${ui.error}（${code}）` : ui.error));
   } finally {
-    setThinkingCloud(false);
-    motion.busy = false;
-    $('#submit').disabled = false;
-    restoreAmbientActivity();
+    if (serial === chatSerial && !chatRunning) {
+      setThinkingCloud(false);
+      motion.busy = false;
+      restoreAmbientActivity();
+    }
   }
 };
 
@@ -1400,6 +1432,22 @@ try {
         finishNativeVoice(asrAutoSend);
       }
     }
+  });
+  await listen('chat-running', ({ payload }) => {
+    if (payload.epoch < chatEpoch) return;
+    chatEpoch = payload.epoch;
+    chatRunning = payload.busy;
+    motion.busy = chatRunning;
+    clearAsk(false);
+    if (chatRunning) {
+      clearSpeech();
+      clearIdleHold();
+      if (!motion.awake) sleep(false);
+      actor.setActivity?.('ponder');
+    } else {
+      restoreAmbientActivity();
+    }
+    setThinkingCloud(chatRunning && !voiceActive);
   });
   await listen('pet-command', e => {
     const { kind, value } = e.payload ?? {};

@@ -54,7 +54,7 @@ impl Document {
     }
 }
 
-pub struct Store(Connection);
+pub struct Store(pub(crate) Connection);
 
 fn db<T>(result: rusqlite::Result<T>) -> Result<T, &'static str> {
     result.map_err(|e| {
@@ -154,6 +154,14 @@ impl Store {
             Err(_) => return Err("storage_error"),
         };
         Ok((rev, body))
+    }
+
+    pub fn personas(&self)->crate::Reply{
+        let mut stmt=db(self.0.prepare("SELECT body FROM documents WHERE key GLOB 'workspace/ueca/persona-history/*.json' ORDER BY key DESC LIMIT 20"))?;
+        let rows=db(stmt.query_map([],|r|r.get::<_,String>(0)))?;
+        let mut out=Vec::new();
+        for body in rows {out.push(serde_json::from_str::<Value>(&db(body)?).map_err(|_|"invalid_persona")?);}
+        Ok(json!(out))
     }
 
     pub fn status(&self) -> Result<Value, &'static str> {

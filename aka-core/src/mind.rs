@@ -39,6 +39,7 @@ pub enum Action {
     Lookup {
         request: Lookup,
     },
+    Versions { id: String },
     Persona {
         text: String,
     },
@@ -75,6 +76,8 @@ pub enum Decision {
     Grow { change: crate::growth::Change },
     Silent {},
     Say { text: String },
+    Share { text: String, evidence: String, quote: String },
+    Pursue { id: Option<String>, title: String, progress: String, next: String, status: Option<String> },
     Remember { text: String },
     Plan { text: String },
 }
@@ -85,15 +88,18 @@ pub struct Context {
     pub data: Option<Value>,
     pub revision: i64,
     pub trait_evidence: Vec<String>,
+    pub saved_ids: Vec<String>,
+    pub history_hits: Vec<Value>,
+    pub current_message: Option<Value>,
 }
 
 impl Context {
     // A reply may paraphrase evidence without copying any of its words.
     pub fn references(&self) -> Vec<String> {
         let Some(data) = &self.data else {
-            return vec![];
+            return self.saved_ids.clone();
         };
-        let mut ids = std::collections::BTreeSet::new();
+        let mut ids: std::collections::BTreeSet<_> = self.saved_ids.iter().cloned().collect();
         let rows = |key: &str| data[key].as_array().into_iter().flatten();
         for block in std::iter::once(data).chain(rows("lookups")) {
             for key in ["memories", "handoffs"] {
@@ -149,6 +155,7 @@ struct Fact {
     start: i64,
     end: Option<i64>,
     retracted: bool,
+    user_confirmed: bool,
     conflicts_with: Option<String>,
 }
 
@@ -163,6 +170,7 @@ pub struct Mind {
     traits: Option<(u64, String)>,
     facts: Vec<Fact>,
     replaced: HashMap<String, i64>,
+    forgotten: HashSet<String>,
     plans: Plans,
     notes: Notebook,
     projected: Vec<String>,
@@ -304,6 +312,25 @@ impl Mind {
                     .or_insert(f.start);
             }
         }
+        // Corrections preserve historical views; explicit withdrawal is not
+        // time travel. It hides the whole supersession chain at every date.
+        next.forgotten.clear();
+        let mut related: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut pending = Vec::new();
+        for f in &next.facts {
+            if let Some(parent) = f.previous.as_deref() {
+                related.entry(parent).or_default().push(&f.id);
+                related.entry(&f.id).or_default().push(parent);
+                if f.retracted {
+                    pending.push(parent);
+                }
+            }
+        }
+        while let Some(id) = pending.pop() {
+            if next.forgotten.insert(id.to_owned()) {
+                pending.extend(related.get(id).into_iter().flatten().copied());
+            }
+        }
         *self = next;
         Ok(())
     }
@@ -346,10 +373,14 @@ impl Mind {
         if end.is_some_and(|t| t <= start) {
             return Err(INVALID);
         }
-        let linked = row["source"]["type"] == "aka.turn" && row["source"]["id"] == id;
+        let linked = matches!(row["source"]["type"].as_str(), Some("aka.turn" | "aka.chat")) && row["source"]["id"] == id;
+        let legacy = row["source"]["type"] == "desktop-pet.message" && row["source"]["userQuote"].is_string();
         self.facts.push(Fact {
             legacy_quote: row["source"]["userQuote"].as_str().map(str::to_owned),
-            origin: linked.then(|| row["source"].clone()),
+            origin: if legacy {
+                Some(json!({"type":"desktop-pet.message","origin":"coop","cursor":row["source"]["cursor"],
+                    "role":"user","quote":row["source"]["userQuote"],"occurredAt":row["source"]["occurredAt"]}))
+            } else { linked.then(|| row["source"].clone()) },
             details: if linked {
                 row["details"].clone()
             } else {
@@ -365,7 +396,9 @@ impl Mind {
             .into(),
             terms: terms(summary)
                 .into_iter()
-                .chain(if linked {
+                .chain(if legacy {
+                    terms(row["source"]["userQuote"].as_str().unwrap_or_default())
+                } else if linked {
                     terms(row["source"]["quote"].as_str().unwrap_or_default())
                 } else {
                     HashSet::new()
@@ -390,6 +423,7 @@ impl Mind {
             start,
             end,
             retracted: row["retracted"] == true,
+            user_confirmed: row["userConfirmed"] == true,
             conflicts_with: row["conflictsWith"].as_str().map(String::from),
         });
         Ok(())
@@ -397,6 +431,7 @@ impl Mind {
 
     fn current(&self, f: &Fact, now: i64) -> bool {
         !f.retracted
+            && !self.forgotten.contains(&f.id)
             && f.start <= now
             && f.end.is_none_or(|end| now < end)
             && self.replaced.get(&f.id).is_none_or(|t| now < *t)
@@ -416,7 +451,10 @@ impl Mind {
                 && !disputed.contains(f.id.as_str())
             {
                 view.active.insert(f.id.clone());
-            } else if !f.retracted && f.start <= at {
+            } else if !f.retracted && (f.start <= at || self.forgotten.contains(&f.id)) {
+                if let Some(id)=f.origin.as_ref().and_then(|s|s["messageId"].as_str()){
+                    view.hidden_messages.insert(id.to_owned());
+                }
                 view.blocked.insert(f.summary.clone());
                 for part in [
                     f.legacy_quote.as_deref(),
@@ -435,7 +473,11 @@ impl Mind {
             }
         }
         for f in &self.facts {
-            if view.blocked.contains(&f.summary) {
+            if view.blocked.contains(&f.summary) && view.active.contains(&f.id) && f.previous.is_some()
+                && !self.facts.iter().any(|old|old.summary==f.summary && self.forgotten.contains(&old.id)) {
+                view.blocked.remove(&f.summary);
+            }
+            if view.blocked.contains(&f.summary) && !f.user_confirmed {
                 view.active.remove(&f.id);
             }
         }
@@ -474,7 +516,10 @@ impl Mind {
         {
             return Err("duplicate_memory");
         }
-        entry.documents(origin, &self.files)
+        if !ctx.visibility.allows(entry.summary.trim()) {
+            return Err("inactive_memory");
+        }
+        entry.documents(origin, &self.files, &ctx.history_hits)
     }
 
     fn recall(&self, filter: &Filter, now: LocalTime, view: &Visibility) -> Vec<Value> {
@@ -630,7 +675,7 @@ impl Mind {
         handoffs.sort_by_key(|f| std::cmp::Reverse((f.details["pending"].is_string(), f.occurred)));
         let handoffs=handoffs.into_iter().take(5).map(|f|{
             json!({"id":f.id,"summary":f.summary,"time":f.origin.as_ref().unwrap()["occurredAt"],
-                "pending":f.details["pending"],"verification":f.verification})
+                "pending":f.details["pending"],"verification":f.verification,"source":f.origin})
         }).collect::<Vec<_>>();
         let development = self.growth(&visibility, now, &active);
         let growth = development.summary(false)?;
@@ -666,10 +711,17 @@ impl Mind {
             revision: self.revision.unwrap(),
             data,
             trait_evidence,
+            saved_ids: vec![],
+            history_hits: vec![],
+            current_message: None,
         })
     }
 
     pub fn apply(&mut self, store: &mut Store, action: Action, expected: Option<i64>) -> Reply {
+        self.apply_sourced(store, action, expected, None)
+    }
+
+    pub fn apply_sourced(&mut self, store: &mut Store, action: Action, expected: Option<i64>, source: Option<Value>) -> Reply {
         self.refresh(store)?;
         let inferred = expected.is_some();
         if inferred && self.revision != expected {
@@ -714,9 +766,28 @@ impl Mind {
                 )
             }
             Action::Plans {} => return Ok(json!(self.plans)),
+            Action::Versions { id } => {
+                if inferred || !self.visible(at).active.contains(&id) {return Err("inactive_memory")}
+                let mut cursor=Some(id.as_str());
+                let mut versions=Vec::new();
+                while let Some(key)=cursor{
+                    let Some(f)=self.facts.iter().find(|f|f.id==key) else {break};
+                    if versions.len()>=64 || self.forgotten.contains(key) {break}
+                    versions.push(json!({"id":f.id,"summary":f.summary,"at":f.start}));
+                    cursor=f.previous.as_deref();
+                }
+                return Ok(json!(versions))
+            }
             Action::Persona { text } => {
+                if inferred {
+                    return Err("persona_requires_user");
+                }
                 if text.trim().is_empty() || text.chars().count() > 4096 {
                     return Err("invalid_persona");
+                }
+                if !self.persona.is_empty() && text!=self.persona {
+                    docs.push(Document {key:format!("workspace/ueca/persona-history/{at}-{}.json",uuid::Uuid::new_v4()),
+                        text:json!({"at":timestamp,"text":self.persona}).to_string()});
                 }
                 docs.push(Document {
                     key: CONSTITUTION.into(),
@@ -760,6 +831,9 @@ impl Mind {
                         return Err("inactive_memory");
                     }
                 }
+                if inferred && !retracted && !self.visible(at).allows(&summary) {
+                    return Err("inactive_memory");
+                }
                 if !retracted
                     && self
                         .facts
@@ -774,6 +848,14 @@ impl Mind {
                     "id": id, "kind": "conversation", "summary": summary,
                     "recordedAt": timestamp, "verification": verification
                 });
+                if !inferred && !retracted && self.visible(at).blocked.contains(&summary) {
+                    event["userConfirmed"]=json!(true);
+                }
+                if let Some(mut source) = source {
+                    source["id"] = json!(id);
+                    event["source"] = source;
+                    event["validAt"] = json!(timestamp);
+                }
                 if let Some(id) = previous {
                     event["supersedes"] = json!(id);
                 }
@@ -804,6 +886,20 @@ mod tests {
     use crate::dialogue::Source;
 
     #[test]
+    fn inferred_actions_cannot_change_the_user_owned_constitution() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Store::open(&dir.path().join("aka.sqlite3")).unwrap();
+        let mut mind = Mind::default();
+        mind.apply(&mut db, Action::Persona { text: "Original".into() }, None).unwrap();
+        let rev = db.revision().unwrap();
+        assert_eq!(
+            mind.apply(&mut db, Action::Persona { text: "Inferred overwrite".into() }, Some(rev)),
+            Err("persona_requires_user")
+        );
+        assert_eq!(db.get_document(CONSTITUTION).unwrap(), (rev, Some("Original".into())));
+    }
+
+    #[test]
     fn a_delayed_reply_keeps_the_local_day_of_the_promise_after_rebuild() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("aka.sqlite3");
@@ -824,7 +920,7 @@ mod tests {
             revision: 0,
             turn: 1,
         };
-        let docs = entry.documents(origin, &HashMap::new()).unwrap();
+        let docs = entry.documents(origin, &HashMap::new(), &[]).unwrap();
         assert!(docs.iter().any(|doc| doc.key == "workspace/log/2025-12.md"));
         store.write(0, docs).unwrap();
         drop(store);
