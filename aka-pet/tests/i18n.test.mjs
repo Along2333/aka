@@ -62,3 +62,15 @@ test('seed personas cover every locale and stay within the persona limit', () =>
   }
   assert.notEqual(listSeedPersonas('en')[0].prompt, listSeedPersonas('ja')[0].prompt);
 });
+
+import { companionLabels } from '../web/companion-strings.mjs';
+test('companion settings and consent text are available in all locales',()=>{
+  const seen=new Set();
+  for(const lang of SUPPORTED_LANGS){
+    const labels=companionLabels(lang);
+    for(const [key,value] of Object.entries(labels))assert.ok(value?.trim(),lang+' '+key);
+    assert.match(labels.note,/HTTPS/);
+    seen.add(labels.title);
+  }
+  assert.equal(seen.size,SUPPORTED_LANGS.length);
+});

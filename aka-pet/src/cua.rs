@@ -168,6 +168,11 @@ mod platform {
     const KEYEVENTF_KEYUP: u32 = 0x0002;
     const KEYEVENTF_UNICODE: u32 = 0x0004;
 
+    pub fn foreground_bounds() -> Option<[i32;4]> {
+        let mut r = Rect { left:0, top:0, right:0, bottom:0 };
+        (unsafe { GetWindowRect(GetForegroundWindow(), &mut r) } != 0)
+            .then_some([r.left, r.top, r.right, r.bottom])
+    }
     const SW_RESTORE: i32 = 9;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
@@ -1239,6 +1244,8 @@ mod platform {
     }
 }
 
+#[cfg(windows)]
+pub use platform::foreground_bounds;
 pub use platform::{
     capture_window, click, drag, focus_window, list_windows, move_cursor, press_key_combo, scroll,
     type_text,

@@ -555,7 +555,7 @@ impl Mind {
             })
             .collect();
         hits.sort_by_key(|(score, f, _)| {
-            std::cmp::Reverse((filter.exact(&f.summary), *score + f.importance, f.start))
+            std::cmp::Reverse((filter.exact(&f.summary), *score + f.importance + if filter.dated() || f.importance>=6 {0} else {match (now.timestamp_millis()-f.occurred)/86_400_000 {0..=3=>3,4..=14=>2,15..=45=>1,_=>0}}, f.start))
         });
         let mut seen = HashSet::new();
         hits.into_iter()

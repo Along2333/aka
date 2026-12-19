@@ -2,6 +2,8 @@ mod agent;
 mod alarms;
 mod archive;
 mod autonomy;
+mod companion;
+mod reading;
 mod dialogue;
 mod frontier;
 mod growth;

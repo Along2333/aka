@@ -662,6 +662,7 @@ function scheduleHideDock() {
   }
 }
 
+let personalActivity=null;
 let idleActTimer = null;
 let idleHoldTimer = null;
 let ambientBrowserAct = null;
@@ -684,6 +685,7 @@ function pickIdleAct() {
   const energy = Number(affectState.energy ?? 0.72);
   const valence = Number(affectState.valence ?? 0.15);
   let pool;
+  if (personalActivity && energy >= .35 && Math.random()<.55 && performance.now()-personalActivity.since<90000) return personalActivity.pose;
   if (energy < 0.35) {
     pool = ['sleepy', 'sip-tea', 'soft-sigh'];
   } else if (valence < -0.22) {
@@ -730,6 +732,7 @@ async function syncAffectEmbodiment() {
     const res = await invoke('get_frontier_state');
     if (res?.affect && typeof res.affect === 'object') {
       affectState = { ...affectState, ...res.affect };
+      personalActivity = res.activity?.pose ? {...res.activity,since:performance.now()} : null;
     }
   } catch {}
 }
@@ -776,7 +779,10 @@ function listenForReflections(seconds) {
   clearInterval(inboxTimer);
   inbox.select(seconds > 0 ? profile : '');
   if (!profile || !seconds) return;
-  const poll = () => inbox.poll().catch(err => console.warn('Inbox unavailable', err));
+  const poll = async () => {
+    try { if(await invoke('companion_available')) await inbox.poll(); }
+    catch(err){console.warn('Inbox unavailable',err);}
+  };
   inboxTimer = setInterval(poll, 4000);
   poll();
 }
@@ -1365,6 +1371,11 @@ const initial = await invoke('ready');
 applySettings(initial);
 refreshUserStickers();
 syncAffectEmbodiment();
+setInterval(()=>{
+  if(!configured || motion.busy || composing)return;
+  syncAffectEmbodiment();
+  invoke('life_settings',{action:'daily',value:JSON.stringify({op:'tick'})}).catch(()=>{});
+},60000);
 scheduleIdleAct();
 startAlarmPolling();
 pointer();

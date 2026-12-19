@@ -1,3 +1,4 @@
+import { createCompanion } from './companion.mjs';
 import { learningLabels } from './learning-strings.mjs';
 import { listSeedPersonas } from './personas.mjs';
 import { SUPPORTED_LANGS, resolveLocale } from './strings.mjs';
@@ -19,6 +20,7 @@ const paneTitles = {
   actions: '动作与表情',
   model: '模型与连接',
   memory: '记忆库',
+  companion:'陪伴与成长',
   plans: '打算与自主',
   tools: '工具库',
   data: '人格与数据',
@@ -272,6 +274,7 @@ function switchPane(id, persist = true) {
   if (persist) {
     invoke('update_settings', { patch: { lastPane: target } }).catch(() => {});
   }
+  if (target === 'companion') companion.load();
   if (target === 'chat') loadChatHistory();
   if (target === 'memory') loadMemories($('#memorySearch').value);
   if (target === 'plans' || target === 'data') loadOverview();
@@ -285,6 +288,7 @@ $$('.sidebar-item').forEach(btn => {
 /* ---------- 渲染公共状态 ---------- */
 function renderState(payload) {
   if (currentPayload && currentPayload.profile !== payload.profile) {
+    companion.clear();
     toggleHistory(false);
     routineRequest++;
     $('#routineRows').replaceChildren();
@@ -300,6 +304,7 @@ function renderState(payload) {
     domI18n.setLanguage(rawLanguage);
     uiLang = domI18n.locale;
     growthLabels = learningLabels(uiLang);
+    updateCompanionLanguage();
     renderActions($('#actionSearch').value);
     if (!$('#pane-plans').hidden) loadOverview();
   }
@@ -1640,10 +1645,16 @@ if ($('#consolidateFrontierBtn')) {
 }
 
 /* ---------- 初始化与事件同步 ---------- */
+const companion=createCompanion($('#pane-companion'), action=>lifeSetting('daily',JSON.stringify({...action,companion:true})),openSheet);
+function updateCompanionLanguage(){
+  paneTitles.companion=$('#companionTitle').textContent=companion.language(uiLang);
+  if(!$('#pane-companion').hidden){$('#paneTitle').textContent=paneTitles.companion;companion.load();}
+}
 const initial = await invoke('get_settings');
 domI18n = startDomI18n(initial.settings?.uiLanguage || 'auto');
 uiLang = domI18n.locale;
 growthLabels = learningLabels(uiLang);
+updateCompanionLanguage();
 renderState(initial);
 switchPane(initial.settings?.lastPane || 'pet', false);
 invoke('is_settings_maximized').then(syncWindowMaximized).catch(() => {});
@@ -1653,7 +1664,9 @@ try {
     syncWindowMaximized(Boolean(e.payload?.maximized));
   });
   await listen('settings-changed', e => {
+    const changed=currentPayload?.profile!==e.payload.profile;
     renderState(e.payload);
+    if(changed && !$('#pane-companion').hidden)companion.load();
     if (!$('#pane-plans').hidden) {
       loadOverview();
       loadFrontierJournal();

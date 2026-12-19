@@ -1,4 +1,5 @@
 //! Chat Completions transport. Only visible assistant text reaches the host and dialogue history.
+use crate::reading::Meter;
 use crate::{
     dialogue::{History, Source},
     model_text,
@@ -171,16 +172,18 @@ impl Model {
         })
     }
 
-    pub async fn review_share(&self,text:&str,evidence:&Value,now:&str)->bool{
-        let payload=json!({"model":self.name,"stream":false,"messages":[
+    pub async fn review_share(&self,text:&str,evidence:&Value,now:&str,meter:Option<&Meter>)->bool{
+        let mut payload=json!({"model":self.name,"stream":false,"messages":[
             {"role":"system","content":model_text::REVIEW_SHARE},
             {"role":"user","content":json!({"proposal":text,"source":evidence,"localTime":now}).to_string()}
         ]});
+        let charge=if let Some(m)=meter{let Ok(cost)=m.reserve(&mut payload,256)else{return false};Some((m,cost))}else{None};
         let mut request=self.client.post(self.url.clone()).json(&payload);
         if let Some(key)=&self.key {request=request.bearer_auth(key);}
         let Ok(response)=request.send().await else{return false};
         if !response.status().is_success(){return false}
         let Ok(body)=response.json::<Value>().await else{return false};
+        if let Some((m,cost))=charge{m.settle(cost,&body);}
         let choice=&body["choices"][0];
         if choice["finish_reason"]!="stop" || choice["message"]["tool_calls"].as_array().is_some_and(|v|!v.is_empty()){return false}
         let Some(content)=choice["message"]["content"].as_str() else{return false};
@@ -237,6 +240,17 @@ impl Model {
         Ok(sanitize_reply(content))
     }
 
+    pub async fn study(&self,article:&Value,meter:&Meter)->crate::Reply{
+        let mut payload=json!({"model":self.name,"stream":false,"messages":[
+            {"role":"system","content":model_text::STUDY},
+            {"role":"user","content":article.to_string()}]});
+        let cost=meter.reserve(&mut payload,512)?;
+        let mut request=self.client.post(self.url.clone()).json(&payload);
+        if let Some(key)=&self.key {request=request.bearer_auth(key);}
+        let body=request.send().await.map_err(transport)?.error_for_status().map_err(transport)?.json::<Value>().await.map_err(transport)?;
+        meter.settle(cost,&body);
+        serde_json::from_str(body["choices"][0]["message"]["content"].as_str().ok_or(INVALID)?).map_err(|_|INVALID)
+    }
     pub async fn generate(
         &self,
         history: &History,
@@ -245,6 +259,7 @@ impl Model {
         text: &str,
         images: &[String],
         extra_messages: &[Value],
+        meter:Option<&Meter>,
         tools: Option<&[Value]>,
         stream: bool,
         emit: impl FnMut(&str) -> Result<(), &'static str>,
@@ -260,6 +275,7 @@ impl Model {
             if let Some(data) = &context.data {
                 prompt.push('\n');
                 prompt.push_str(model_text::CONTEXT);
+                prompt.push_str(model_text::COMPANION);
                 if data.get("interruptedTurns").is_some() {
                     prompt.push_str(model_text::INTERRUPT);
                 }
@@ -337,6 +353,7 @@ impl Model {
             payload["tool_choice"] = json!("auto");
         }
 
+        let charge=if let Some(m)=meter{Some((m,m.reserve(&mut payload,2048)?))}else{None};
         let mut request = self.client.post(self.url.clone()).json(&payload);
         if let Some(key) = &self.key {
             request = request.bearer_auth(key);
@@ -355,13 +372,14 @@ impl Model {
                     }
                 }
             });
+            let charge=if let Some(m)=meter{Some((m,m.reserve(&mut payload,2048)?))}else{None};
             let mut retry = self.client.post(self.url.clone()).json(&payload);
             if let Some(key) = &self.key {
                 retry = retry.bearer_auth(key);
             }
             response = retry.send().await.map_err(transport)?;
             return match response.status().as_u16() {
-                200..=299 => Self::read_reply(response, stream, false, emit).await,
+                200..=299 => Self::read_reply(response, stream, false, charge, emit).await,
                 401 | 403 => Err("model_auth_failed"),
                 402 => Err("model_insufficient_balance"),
                 404 => Err("model_endpoint_not_found"),
@@ -380,13 +398,14 @@ impl Model {
             500..=599 => return Err("model_unavailable"),
             _ => return Err("model_request_rejected"),
         }
-        Self::read_reply(response, stream, has_tools, emit).await
+        Self::read_reply(response, stream, has_tools, charge, emit).await
     }
 
     async fn read_reply(
         mut response: reqwest::Response,
         stream: bool,
         allow_tools: bool,
+        charge:Option<(&Meter,u64)>,
         mut emit: impl FnMut(&str) -> Result<(), &'static str>,
     ) -> Result<ModelTurn, &'static str> {
         let sse = response
@@ -464,6 +483,7 @@ impl Model {
         }
         let body: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
         let choice = &body["choices"][0];
+        if let Some((m,cost))=charge{m.settle(cost,&body);}
         validate_choice(choice, allow_tools)?;
         let message = &choice["message"];
         if message["role"] != "assistant" {

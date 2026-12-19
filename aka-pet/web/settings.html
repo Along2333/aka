@@ -50,6 +50,10 @@
         <svg viewBox="0 0 24 24"><path d="M9 11l3 3 7-7"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>
         <span>打算与自主</span>
       </button>
+      <button class="sidebar-item" type="button" data-pane="companion" data-i18n-skip>
+        <svg viewBox="0 0 24 24"><path d="M12 21v-6C4 15 3 10 3 7c6 0 9 3 9 8 0-8 3-12 9-12 0 8-3 10-9 10"/></svg>
+        <span id="companionTitle"></span>
+      </button>
       <button class="sidebar-item" type="button" data-pane="tools">
         <svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-5.3 5.3a1.8 1.8 0 0 0 2.6 2.6l5.3-5.3a4 4 0 0 0 5.4-5.4l-2.1 2.1-2.6-2.6Z"/></svg>
         <span>工具库</span>
@@ -458,6 +462,7 @@
       </div>
 
       <!-- 5. 打算与自主（/plan /think /auto） -->
+      <div class="pane" id="pane-companion" data-i18n-skip hidden></div>
       <div class="pane" id="pane-plans" hidden>
         <div class="offline-banner" id="plansOffline" hidden>
           当前处于离线模式。请先在「模型与连接」中连接服务，即可管理个人打算与自主思考。
