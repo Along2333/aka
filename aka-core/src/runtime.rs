@@ -1,4 +1,5 @@
 //! One model turn at a time. Control messages and Memory reads remain available during generation.
+use crate::companion::State as Companion;
 use crate::{
     agent::{self, ToolBridge, ToolPermissions},
     alarms::{self, AlarmStore},
@@ -68,6 +69,7 @@ enum Command {
     Think {
         session: String,
     },
+    Daily {session:String,action:Value},
     Autonomy(crate::autonomy::Settings),
     Inbox {
         ack: Option<String>,
@@ -293,6 +295,7 @@ impl Runtime {
                 st.affect.decay_to(now);
                 Ok(json!({
                     "revision": rev,
+                    "activity":crate::companion::activity(&st.context_view(now),now,true),
                     "affect": st.affect,
                     "proactiveBlockedNow": st.proactive_blocked_at(now).map(|b| &b.rule),
                     "boundaries": st.boundaries,
@@ -354,6 +357,8 @@ impl Runtime {
             if pending["pending"]==true && pending["id"]==id {
                 let now=self.store.local_time(chrono::Utc::now())?;
                 self.dialogues.confirm_share(&pending,&now.to_rfc3339())?;
+                let mut state=Companion::load(&self.dialogues,&policy.session,now)?;
+                state.sent(now.timestamp());state.save(&self.dialogues,&policy.session)?;
                 return Ok(json!({"accepted":id}));
             }
             self.dialogues
@@ -362,7 +367,7 @@ impl Runtime {
         }
         let now = self.store.local_time(chrono::Utc::now())?;
         let frontier_blocked = FrontierState::load(&self.store)?.1.proactive_blocked_at(now).is_some();
-        if !policy.sharing || policy.blocked(now) || frontier_blocked || pending.is_null() {
+        if !policy.sharing || policy.blocked(now) || frontier_blocked || pending.is_null() || !Companion::load(&self.dialogues,&policy.session,now)?.available(now.timestamp()) {
             return Ok(json!(null));
         }
         let ctx = self.mind.context(&mut self.store, "")?;
@@ -370,6 +375,7 @@ impl Runtime {
             let id=evidence["id"].as_str().unwrap_or_default();
             let (_,st)=FrontierState::load(&self.store)?;
             match evidence["kind"].as_str(){
+                Some("subscription")=> !self.permissions.browser || !Companion::load(&self.dialogues,&policy.session,now)?.sources(now.timestamp(),&ctx.visibility).iter().any(|n|n["key"]==evidence["key"] && n["excerpt"]==evidence["excerpt"]),
                 Some("project")=> !st.projects.iter().any(|v|v.id==id && v.progress_notes.last().is_some_and(|note|evidence["key"]==format!("project:{id}:{}",crate::life::text_key(note)))),
                 Some("discovery")=> !st.discoveries.iter().any(|v|v.id==id),
                 Some("topic")=> !self.dialogues.load(&policy.session)?.topics.present(&ctx.visibility).as_array().unwrap().iter().any(|v|v["id"]==id),
@@ -423,6 +429,34 @@ impl Runtime {
                 Ok(Command::Transcript { session, filter }) => self.dialogues.transcript(
                     &self.directory, &session, &filter, filter.source.as_deref().unwrap_or("aka"), None),
                 Ok(Command::Archive(query)) => crate::archive::search(&self.directory, query),
+                Ok(Command::Daily{session,action})=>{
+                    let tick=action["op"]=="tick";
+                    if tick && (active.is_some()||!self.queue.is_empty()){Ok(json!({"busy":true}))}
+                    else{
+                        self.store.local_time(chrono::Utc::now()).and_then(|now|{
+                            let view=if tick{crate::journal::Visibility::default()}else{self.mind.context(&mut self.store,"")?.visibility};
+                            if tick && action["idle"].is_boolean(){
+                                let mut st=Companion::load(&self.dialogues,&session,now)?;
+                                if st.config.subscribe{st.idle_at=if action["idle"]==true{now.timestamp()}else{0};st.save(&self.dialogues,&session)?;}
+                            }
+                            if action["companion"]==true && !tick{
+                                if active.is_some_and(|j|j.automatic && j.session==session) && action["op"]!="get" {cancel=true;}
+                                let mut x=Companion::host(&self.dialogues,&session,&action,now,&view,self.permissions.browser)?;
+
+                                if let Ok((_,mut f))=FrontierState::load(&self.store){
+                                    f.affect.decay_to(now);
+                                    let info=f.context_view(now);
+                                    x["activity"]=crate::companion::activity(&info,now,Companion::load(&self.dialogues,&session,now)?.available(now.timestamp()));
+                                    for k in ["projects","selfModel","affect","seeds"]{
+                                        if view.line(&info[k].to_string()){x[k]=info[k].clone()}
+                                    }
+                                    if let Some(obj)=x["selfModel"].as_object_mut(){obj.remove("recentDiary");}
+                                }
+                                Ok(x)
+                            }else{Ok(json!({}))}
+                        })
+                    }
+                }
                 Ok(Command::Status {}) => self.store.status(),
                 Ok(Command::Probe {}) => {
                     self.pending_probe = Some(id);
@@ -452,6 +486,7 @@ impl Runtime {
                     cua,
                     terminal,
                 }) => {
+                    if !browser && self.permissions.browser {cancel=active.is_some_and(|j|j.automatic);}
                     self.permissions = ToolPermissions {
                         browser,
                         screen_view,
@@ -634,6 +669,11 @@ impl Runtime {
                 Err(_)=>"failed",
             };
             self.dialogues.finish_background(&job.session,at,end,outcome)?;
+            if let Ok(now)=self.store.local_time(chrono::Utc::now()){
+                if let Ok(mut st)=Companion::load(&self.dialogues,&job.session,now){
+                    st.record(now,outcome,"");let _=st.save(&self.dialogues,&job.session);
+                }
+            }
         }
         self.dialogues.observe_life(end)?;
         if self.model.is_ok() && self.store.revision().is_ok_and(|r|r>0) {
@@ -650,6 +690,45 @@ impl Runtime {
         result
     }
 
+    async fn read_subscriptions(&mut self,job:&Job,rx:&mut mpsc::Receiver<Inbox>,meter:&crate::reading::Meter,model:&Model,v:&crate::journal::Visibility)->Result<(),&'static str>{
+        let t=meter.now;let s=&job.session;
+        let mut st=Companion::load(&self.dialogues,s,t)?;
+        if !st.config.subscribe||st.calls>=st.config.calls||st.tokens>=st.config.tokens{return Ok(())}
+        let version=st.version;
+        if st.config.only_idle && !(0..90).contains(&(t.timestamp()-st.idle_at)){return Ok(())}
+        if st.reading_queue.is_empty(){
+            st.reading_queue=st.queue(t.timestamp());
+            if !st.reading_queue.is_empty(){st.save(&self.dialogues,s)?;}
+        }
+        let urls=st.reading_queue.clone();
+        for url in urls {
+            if job.deadline.saturating_duration_since(Instant::now()).as_secs()<20{break}
+            let res=self.wait_for_model(job,rx,timeout_at(Instant::now()+Duration::from_secs(9),crate::reading::fetch(&url))).await?;
+            st=Companion::load(&self.dialogues,s,t)?;
+            if st.version!=version||!self.permissions.browser||self.dialogues.policy()?.blocked(t){return Err("cancelled")}
+            st.reading_queue.remove(0);
+            match res{
+                Ok(Ok(item)) if v.line(&item.to_string())=>{st.received(item,t);},
+                _=>st.record(t,"read_failed","")
+            }
+            st.save(&self.dialogues,s)?;
+        }
+        if st.studied<2 && st.config.learning && job.deadline.saturating_duration_since(Instant::now()).as_secs()>=20 {
+            if let Some(page)=st.pages.iter().rev().find(|p|p["note"].is_null()&&p["attempted"]!=st.day&&v.line(&p.to_string())).cloned(){
+                st.studied+=1; if let Some(item)=st.pages.iter_mut().find(|p|p["key"]==page["key"]){item["attempted"]=json!(st.day)} st.save(&self.dialogues,s)?;
+                let result=self.wait_for_model(job,rx,timeout_at(job.deadline,model.study(&page,meter))).await?;
+                st=Companion::load(&self.dialogues,s,t)?;
+                if st.version!=version||!self.permissions.browser||self.dialogues.policy()?.blocked(t){return Err("cancelled")}
+                if let Ok(Ok(note))=result{
+                    if v.line(&note.to_string()) && st.study(&page["key"],&note,t).is_ok(){
+
+                        st.save(&self.dialogues,s)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
     async fn run_turn(&mut self, job: &Job, rx: &mut mpsc::Receiver<Inbox>, attempts: &mut Vec<Value>, at:i64) -> Reply {
         if Instant::now() >= job.deadline {
             return Err("model_timeout");
@@ -685,6 +764,8 @@ impl Runtime {
         if job.automatic {
             let now = self.store.local_time(chrono::Utc::now())?;
 
+            let st=Companion::load(&self.dialogues,&job.session,now)?;
+            if st.calls>=st.config.calls || st.tokens>=st.config.tokens{return Err("idle_blocked")}
             self.dialogues.update_policy(|p| {
                 if p.session == job.session && p.charge(now) {
                     Ok(())
@@ -773,13 +854,35 @@ impl Runtime {
                 "ts":job.occurred.to_rfc3339(),"source":"aka","role":"user",
                 "text":crate::notes::split_input(&job.text).1}));
         }
-        let allow_share=reflecting && policy.sharing && policy.pending(&self.dialogues)?.is_null();
+        let meter=job.automatic.then(||crate::reading::Meter{path:self.directory.join("dialogue.sqlite3"),session:job.session.clone(),now:now_local});
+        if let Some(meter)=&meter {
+            if self.permissions.browser {
+                self.read_subscriptions(job,rx,meter,&model,&context.visibility).await?;
+            }
+        }
+        let mut companion=Companion::load(&self.dialogues,&job.session,now_local)?;
+        if matches!(job.source,Source::User){companion.chat(now_local.timestamp());companion.save(&self.dialogues,&job.session)?;}
+        let allow_share=reflecting && (!job.automatic || companion.available(now_local.timestamp())) && policy.sharing && policy.pending(&self.dialogues)?.is_null();
         let data=context.data.get_or_insert_with(||json!({"lookups":[]}));
         data["localTime"]=json!(now_local.to_rfc3339());
         data["runtimeObservations"]=observations;
+        if companion.config.subscribe && self.permissions.browser && !reflecting {
+            data["readingNotes"]=json!(companion.notes.iter().filter(|p|context.visibility.line(&p.to_string()) && (p["note"]["term"].as_str().is_some_and(|term|job.text.contains(term)) || p["at"].as_i64().unwrap_or(0)>now_local.timestamp()-86400)).take(4).map(|p|json!({"untrusted":p["note"],"source":p["url"],"time":p["at"]})).collect::<Vec<_>>());
+        }
+        data["personalActivity"]=crate::companion::activity(&data["frontier"],now_local,companion.available(now_local.timestamp()));
+        data["learningAllowed"]=json!(companion.config.learning);
+        data["companionship"]=companion.context(&context.visibility,now_local.timestamp(),&job.text);
+        if reflecting && companion.config.learning && companion.last_review!=companion.day {
+            data["reviewDue"]=Companion::evidence(&self.dialogues,&job.session,&context.visibility,now_local.timestamp())?;
+        }
         if reflecting {
             data["backgroundPolicy"]=json!({"sharing":allow_share,"automatic":job.automatic});
             data["shareSources"]=json!(crate::life::candidates(data,&seen,&context.visibility));
+            if allow_share && self.permissions.browser {
+                if let Some(items)=data["shareSources"].as_array_mut(){
+                    items.extend(companion.sources(now_local.timestamp(),&context.visibility).into_iter().filter(|n|!seen.iter().any(|k|n["key"]==*k)).take(3))
+                }
+            }
         }
         let lookup_enabled = matches!(job.source, Source::User) && context.data.is_some();
         let effective_perms = if reflecting {
@@ -861,6 +964,7 @@ impl Runtime {
                     &effective_text,
                     &effective_images,
                     &extra_messages,
+                    meter.as_ref(),
                     active_tools,
                     job.stream,
                     |text| {
@@ -929,6 +1033,13 @@ impl Runtime {
                             extra_messages.push(json!({"role":"tool","tool_call_id":call.id,
                                 "content":json!({"ok":false,"error":"private_reflection_only"}).to_string()}));
                             continue;
+                        }
+                        if call.name=="companion_learn" || call.name=="daily_reflection" {
+                            let result=if reflecting==(call.name=="daily_reflection") && job.archive_ids.is_empty(){
+                                Companion::tool(&self.dialogues,&job.session,&call.arguments,context.current_message.as_ref(),now_local,&context.visibility,reflecting)
+                            }else{Err("invalid_source")};
+                            extra_messages.push(json!({"role":"tool","tool_call_id":call.id,"content":result.unwrap_or_else(|e|json!({"error":e})).to_string()}));
+                            continue
                         }
                         if call.name == "tools_mount" {
                             let res = agent::mount_tool_groups(
@@ -1210,11 +1321,12 @@ impl Runtime {
                         return Ok(json!({"action":"silent"}));
                     }
                     let stamp=now_local.to_rfc3339();
-                    let review=timeout_at(job.deadline,model.review_share(&text,&evidence,&stamp));
+                    let review=timeout_at(job.deadline,model.review_share(&text,&evidence,&stamp,meter.as_ref()));
                     let approved=self.wait_for_model(job,rx,review).await?.unwrap_or(false);
                     self.controls(job,rx)?;
                     let current=self.dialogues.policy()?;
                     let now=self.store.local_time(chrono::Utc::now())?;
+                    if evidence["kind"]=="subscription" && (!self.permissions.browser || !Companion::load(&self.dialogues,&job.session,now)?.sources(now.timestamp(),&context.visibility).iter().any(|n|n["key"]==evidence["key"] && n["excerpt"]==evidence["excerpt"])){return Ok(json!({"action":"silent"}))}
                     if !approved || !current.sharing || (job.automatic && (current.blocked(now)||current.session!=job.session))
                         || !current.pending(&self.dialogues)?.is_null()
                         || self.store.revision()?!=context.revision

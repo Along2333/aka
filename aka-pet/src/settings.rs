@@ -243,7 +243,7 @@ impl Settings {
         if let Some(pane) = v["lastPane"].as_str() {
             if matches!(
                 pane,
-                "chat" | "pet" | "actions" | "model" | "memory" | "plans" | "tools" | "data"
+                "chat" | "pet" | "actions" | "model" | "memory" | "plans" | "companion" | "tools" | "data"
             ) {
                 self.last_pane = pane.to_owned();
             }

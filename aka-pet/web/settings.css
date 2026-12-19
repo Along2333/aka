@@ -784,3 +784,15 @@ input[type="range"] { width: 136px; accent-color: var(--accent-fill); cursor: po
 @media (prefers-contrast: more) {
   .group { border: 1px solid var(--separator); }
 }
+
+#pane-companion .row{flex-wrap:wrap;gap:10px}
+#pane-companion .row-main{flex:1;min-width:min(220px,100%)}
+#pane-companion .row-sub,#pane-companion .row-title{white-space:pre-line;overflow-wrap:anywhere}
+#pane-companion summary{padding:15px 18px;font-weight:600;cursor:pointer}
+#pane-companion details{margin-block:10px}
+#growthForm{padding-bottom:16px}
+#growthForm .text-field,#growthForm select{max-width:100%;width:min(320px,100%)}
+#growthForm textarea{height:auto;resize:vertical}
+#growthForm .footnote,#growthForm button{margin-inline:18px}
+#growthForm button{margin-top:12px}
+#growthStatus{color:var(--accent);margin-block:8px}

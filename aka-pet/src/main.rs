@@ -865,6 +865,11 @@ async fn update_plan(
 #[tauri::command]
 async fn life_settings(state: tauri::State<'_, AppState>, action: String, value: Option<String>) -> Result<Value, String> {
     let command = match action.as_str() {
+        "daily" => {
+            let mut action: Value = serde_json::from_str(value.as_deref().unwrap_or("{}")).map_err(|_|"invalid_query")?;
+            if action["op"]=="tick"{action["idle"]=json!(desktop::user_idle_seconds()>=60);}
+            json!({"op":"daily","session":"desktop","action":action})
+        }
         "sharing" => json!({"op":"autonomy","session":"desktop","sharing":value.as_deref()==Some("true")}),
         "versions" => json!({"op":"memory","action":"versions","id":value}),
         "personas" => json!({"op":"persona_history"}),
@@ -1663,6 +1668,7 @@ fn main() {
             chat,
             pause_chat,
             pointer,
+            desktop::companion_available,
             get_spatial_state,
             move_window,
             take_release_velocity,

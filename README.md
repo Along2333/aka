@@ -6,6 +6,14 @@
 
 Upgrading replaces the built-in figure with Dafeiyu. Imported figures and saved personas stay in place. To switch an existing profile, choose Dafeiyu under **Persona & Data**.
 
+## Companionship & growth
+
+Open **Companionship & growth** to review personal preferences, shared memories, projects, reading notes and the past seven days. Explicit choices take effect immediately. Repeated inferred interests, style and habits need evidence from three different days. Removing a preference stops learning that topic. Clearing chat removes the associated preferences and shared memories.
+
+Automatic thinking has a separate request and token allowance (15 requests and 250,000 tokens per day by default). Usage is estimated when the service does not report it. The optional background model uses the current endpoint. Adaptive mode delivers up to five spontaneous messages per day and extends the interval after unanswered messages. Quiet mode leaves scheduled alarms and direct chat available.
+
+Public subscriptions are off by default. They require browser permission, automatic thinking and explicit HTTPS URLs without query strings. Only public static text or the first feed entry is read. No sign-in, redirects or script execution. With learning enabled, excerpts are sent to the configured model. Disabling subscriptions clears subscription notes. Keep the whole local-data folder when upgrading. Memory snapshots alone do not include the dialogue database.
+
 ## Features
 
 - **Offline-Ready Desktop Pet & Physics**: Built-in layered whale girl (`web/dafeiyu.mjs`) with taskbar roaming, cursor gaze tracking, drag pendulum lag, throw/bounce physics, sleep posture, and multi-resolution app icon.

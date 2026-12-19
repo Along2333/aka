@@ -169,7 +169,7 @@ pub fn mount_tool_groups(
 }
 
 pub fn background_tool(name: &str) -> bool {
-    matches!(name, "get_time" | "routine_lookup" | "history_search" | "memory_search"
+    matches!(name, "daily_reflection" | "get_time" | "routine_lookup" | "history_search" | "memory_search"
         | "memory_remember" | "memory_plan" | "memory_plan_list" | "self_affect_update"
         | "self_model_update" | "lesson_record" | "lesson_revise" | "project_update"
         | "curiosity_seed")
@@ -477,6 +477,7 @@ pub fn tool_definitions(
         }),
     ];
 
+    tools.push(crate::companion::tools(is_background));
     if is_background {
         tools.retain(|tool| tool["function"]["name"].as_str().is_some_and(background_tool));
         return tools;

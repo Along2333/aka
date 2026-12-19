@@ -686,3 +686,16 @@ mod tests {
         assert_eq!(describe_zone(0.10, 0.2, 420), "屏幕最左侧上方半空");
     }
 }
+
+#[tauri::command]
+pub fn companion_available(window:Window)->bool{
+    if user_idle_seconds()<3{return false}
+    #[cfg(windows)]
+    {
+        let Some(m)=window.current_monitor().ok().flatten()else{return false};
+        let Some(r)=crate::cua::foreground_bounds() else{return false};
+        let p=m.position();let s=m.size();
+        if r[0]<=p.x+2 && r[1]<=p.y+2 && r[2]>=p.x+s.width as i32-2 && r[3]>=p.y+s.height as i32-2{return false}
+    }
+    true
+}

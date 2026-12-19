@@ -93,6 +93,7 @@ impl Dialogues {
         ) WITHOUT ROWID;"))?;
         db(crate::transcript::init(&tx))?;
         db(tx.commit())?;
+        db(conn.execute_batch("CREATE TABLE IF NOT EXISTS companion(session TEXT PRIMARY KEY,body TEXT NOT NULL)"))?;
         db(crate::routine::init(&conn))?;
 
         db(conn.execute_batch("CREATE TABLE IF NOT EXISTS paused_turns(
@@ -222,6 +223,10 @@ pub fn save(
     };
     if changed == 0 {
         return Err("session_conflict");
+    }
+    if history.turns.is_empty(){
+        let coach=if attached {"recent.companion"}else{"companion"};
+        db(conn.execute(&format!("UPDATE {coach} SET body=json_set(body,'$.rows',json('[]')) WHERE session=?1"),[session]))?;
     }
     db(crate::transcript::write(conn, attached, session, &history.messages, history.turns.last()))?;
     if history.turns.is_empty() && db(conn.table_exists(None,"life_share"))? {
