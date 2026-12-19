@@ -2,11 +2,13 @@
 
 [简体中文](README_zh.md)
 
-**Aka** is a lightweight standalone desktop companion built with Rust, Tauri, and SQLite, featuring the original default crimson fox **Aka**. A Windows x64 build is provided; the source also contains macOS/Linux screen-capture, desktop-sensing, and CUA backends. Extract into any writable folder and run `Aka.exe` to use the desktop pet and settings panel offline; connect any OpenAI-compatible Chat Completions API to enable conversation, long-term memory, optional tools, and **UECA Frontier** continuous self-growth.
+**Aka** is a lightweight standalone desktop companion built with Rust, Tauri, and SQLite, featuring **Dafeiyu**, a blue-haired whale girl, as the default companion. A Windows x64 build is provided; the source also contains macOS/Linux screen-capture, desktop-sensing, and CUA backends. Extract into any writable folder and run `Aka.exe` to use the desktop pet and settings panel offline; connect any OpenAI-compatible Chat Completions API to enable conversation, long-term memory, optional tools, and **UECA Frontier** continuous self-growth.
+
+Upgrading replaces the built-in figure with Dafeiyu. Imported figures and saved personas stay in place. To switch an existing profile, choose Dafeiyu under **Persona & Data**.
 
 ## Features
 
-- **Offline-Ready Desktop Pet & Physics**: Built-in rigged SVG crimson fox (`web/fox.mjs`) with taskbar roaming, cursor gaze tracking, drag pendulum lag, throw/bounce physics, sleep posture, and multi-resolution app icon.
+- **Offline-Ready Desktop Pet & Physics**: Built-in layered whale girl (`web/dafeiyu.mjs`) with taskbar roaming, cursor gaze tracking, drag pendulum lag, throw/bounce physics, sleep posture, and multi-resolution app icon.
 - **UECA Frontier Continuous Self & Memory** (activates automatically for both the default Aka persona and custom personas once a model is connected):
   - SQLite-authoritative state for cross-session dialogue, searchable/correctable/retractable long-term memories, and persistent reminders;
   - Continuous affect field (valence/arousal/energy), evolving self-model and independent viewpoints, time-scoped user boundaries, semantic lesson revision and hard forget, personal projects, and curiosity seeds;
@@ -17,12 +19,12 @@
   - Clipboard image paste (`Ctrl+V`) for vision models, voice input, and structured option cards (`pet_ask`).
 - **11-Language UI & Seed Personas**:
   - Simplified Chinese, Traditional Chinese, English, Japanese, Korean, French, German, Latin American Spanish, Brazilian Portuguese, Italian, and Russian; follows the system locale by default and can be changed under **Desktop Pet & Appearance → Language**;
-  - Three multilingual seed personas — Aka (red fox), Winter, and Whale — can be applied in **Persona & Data** and edited afterwards.
+  - Three multilingual seed personas — Dafeiyu, Winter, and Whale — can be applied in **Persona & Data** and edited afterwards.
 - **Opt-In Tool Library (Off by Default)**:
   - Independent switches in Settings → Tool Library for **built-in collapsible browser (multi-tab WebView2)**, **screen visual perception**, **desktop input control (CUA)**, and **controlled terminal execution (Terminal)**. All four are off by default and disabled tools are not exposed to the model;
   - `cua_terminal` runs only non-interactive commands with a 1–30 second timeout and bounded output. While terminal permission is off, CUA typing into terminal windows and the Win+R Run box are blocked too.
 - **Custom Avatars & Profiles**:
-  - Import transparent PNG, WebP, GIF, or JPEG images, or compatible Live2D packs, and switch back to crimson fox Aka anytime;
+  - Import transparent PNG, WebP, GIF, or JPEG images, or compatible Live2D packs, and switch back to Dafeiyu anytime;
   - Isolated per-profile storage and custom persona editing.
 
 ## Architecture
@@ -61,7 +63,7 @@ Start-Process ./target/portable/Aka.exe
 ## Setup & Customization
 
 1. **Connect a Model**: Open the gear → **模型与连接**, enter a full Chat Completions URL (e.g. `https://api.example.com/v1/chat/completions`), model ID, and API key, then choose **保存并连接**. Plain HTTP is restricted to loopback (`127.0.0.1` / `localhost`). You can also launch via `Start-Aka.ps1` to pass credentials for a single session without saving them.
-2. **Persona**: Ships with the default crimson fox Aka persona with UECA Frontier enabled automatically; choose one of the three seed personas or write a custom persona under **Persona & Data → Edit Persona**.
+2. **Persona**: Ships with the default Dafeiyu persona with UECA Frontier enabled automatically; choose one of the three seed personas or write a custom persona under **Persona & Data → Edit Persona**.
 3. **Custom Avatars**: Import PNG, WebP, GIF, or JPEG images, or a Live2D folder containing `.model3.json`, renderer-specific `.rig.json`, `.rig.bin`, and a PNG/WebP atlas (standard Cubism `.moc3` files cannot be loaded directly).
 4. **Custom Stickers**: Drop `.png`, `.webp`, or `.gif` files into `local-data/stickers/` next to `Aka.exe`. File basenames become `[name]` sticker tokens automatically.
 

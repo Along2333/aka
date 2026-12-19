@@ -1,5 +1,5 @@
 import { mountCustomImage } from './custom_image.mjs';
-import { mount as fox } from './fox.mjs';
+import { mount as dafeiyu } from './dafeiyu.mjs';
 import { loadLive2DFromPayload } from './live2d.mjs';
 
 async function resolveMount(mode) {
@@ -18,13 +18,13 @@ async function resolveMount(mode) {
       }
       throw new Error('unsupported custom figure');
     } catch (error) {
-      console.warn('Custom figure unavailable, falling back to fox', error);
+      console.warn('Custom figure unavailable, falling back to dafeiyu', error);
     }
   }
-  return { mode: 'fox', mount: fox };
+  return { mode: 'dafeiyu', mount: dafeiyu };
 }
 
-export async function desktopRenderer(container, initialMode = 'fox') {
+export async function desktopRenderer(container, initialMode = 'dafeiyu') {
   const first = await resolveMount(initialMode);
   const firstSkin = await first.mount(container);
   const renderer = createRenderer(container, () => firstSkin);
@@ -43,7 +43,7 @@ export async function desktopRenderer(container, initialMode = 'fox') {
     get figureMode() { return activeMode; },
     async setFigure(nextMode) {
       const isCustom = typeof nextMode === 'string' && nextMode.startsWith('custom:') && nextMode.length > 7;
-      const normalized = isCustom ? nextMode : 'fox';
+      const normalized = isCustom ? nextMode : 'dafeiyu';
       if (normalized === activeMode) return activeMode;
       const seq = ++switchSeq;
       let resolved = await resolveMount(normalized);
@@ -55,7 +55,7 @@ export async function desktopRenderer(container, initialMode = 'fox') {
       } catch (error) {
         if (seq !== switchSeq) return activeMode;
         console.warn('Figure rendering failed', error);
-        resolved = await resolveMount('fox');
+        resolved = await resolveMount('dafeiyu');
         mounted = resolved.mount(container);
       }
       if (seq !== switchSeq) {
@@ -72,7 +72,7 @@ export async function desktopRenderer(container, initialMode = 'fox') {
 }
 
 // A skin owns its art, hit regions and bone mapping. Shared channels live in motion.mjs.
-export function createRenderer(container, mount = fox) {
+export function createRenderer(container, mount = dafeiyu) {
   let skin = mount(container);
   return {
     draw(pose) { skin.draw(pose); },

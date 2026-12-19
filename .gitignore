@@ -24,6 +24,7 @@ PARTNER.md
 *.rig.*
 *.png
 !aka-pet/web/stickers/qq-style/*.png
+!aka-pet/web/dafeiyu/*.png
 *.jpg
 *.jpeg
 *.webp

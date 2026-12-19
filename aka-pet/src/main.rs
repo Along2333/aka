@@ -1054,7 +1054,7 @@ fn delete_custom_figure(
     {
         let mut cfg = state.settings.lock().unwrap();
         if cfg.figure_mode == target_mode {
-            cfg.figure_mode = "fox".into();
+            cfg.figure_mode = "dafeiyu".into();
             let _ = cfg.save(&state.root);
         }
     }

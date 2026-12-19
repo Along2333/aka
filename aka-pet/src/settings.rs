@@ -43,7 +43,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             ui_language: "auto".into(),
-            figure_mode: "fox".into(),
+            figure_mode: "dafeiyu".into(),
             roam_mode: "calm".into(),
             dock_mode: "hover".into(),
             dock_pos: "bottom".into(),
@@ -170,10 +170,11 @@ impl Settings {
             }
         }
         if let Some(fig) = v["figureMode"].as_str() {
+            let fig = if fig == "fox" { "dafeiyu" } else { fig };
             let valid_custom = fig
                 .strip_prefix("custom:")
                 .is_some_and(|id| !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
-            if fig == "fox" || valid_custom {
+            if fig == "dafeiyu" || valid_custom {
                 self.figure_mode = fig.to_owned();
             }
         }
@@ -539,10 +540,19 @@ mod tests {
     }
 
     #[test]
+    fn previous_builtin_maps_to_dafeiyu_and_custom_figures_stay_selected() {
+        let mut s = Settings::default();
+        s.apply_patch(&json!({"figureMode":"custom:my_pet"}));
+        assert_eq!(s.figure_mode, "custom:my_pet");
+        s.apply_patch(&json!({"figureMode":"fox"}));
+        assert_eq!(s.figure_mode, Settings::default().figure_mode);
+    }
+
+    #[test]
     fn patch_clamps_values() {
         let mut s = Settings::default();
         s.apply_patch(&json!({"figureMode":"live2d","roamMode":"free","dockMode":"always","dockPos":"side","fadeDelay":50,"scale":999,"lastPane":"model"}));
-        assert_eq!(s.figure_mode, "fox");
+        assert_eq!(s.figure_mode, "dafeiyu");
         assert_eq!(s.roam_mode, "free");
         assert_eq!(s.dock_mode, "always");
         assert_eq!(s.dock_pos, "side");

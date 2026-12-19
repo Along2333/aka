@@ -306,7 +306,7 @@ function renderState(payload) {
   buildLanguageOptions(rawLanguage);
   $('#sleepSwitch').setAttribute('aria-checked', String(Boolean(payload.sleeping)));
 
-  const figMode = s.figureMode || 'fox';
+  const figMode = s.figureMode || 'dafeiyu';
   $$('[data-figure-mode]').forEach(b =>
     b.setAttribute('aria-pressed', String(b.dataset.figureMode === figMode))
   );
@@ -398,7 +398,7 @@ async function refreshCustomFigures(activeMode) {
   } catch {
     customFiguresCache = [];
   }
-  renderCustomFigures(activeMode ?? currentPayload?.settings?.figureMode ?? 'fox');
+  renderCustomFigures(activeMode ?? currentPayload?.settings?.figureMode ?? 'dafeiyu');
 }
 
 function renderCustomFigures(activeMode) {

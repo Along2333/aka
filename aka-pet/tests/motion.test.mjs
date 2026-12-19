@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { test } from 'node:test';
 import { Motion, reactions, presentation } from '../web/motion.mjs';
 import { createRenderer, desktopRenderer } from '../web/renderer.mjs';
@@ -108,10 +109,13 @@ test('all controls have labels in every supported locale',()=>{
     for(const label of Object.values(strings(lang))) assert.ok(label?.trim());
 });
 
-test('the offline default draws a fox without a model or asset loader', async () => {
+test('the offline default draws Dafeiyu offline and falls back to the built-in rig', async () => {
   const attributes = new Map();
   const container = {
     set innerHTML(svg) {
+      for (const [, file] of svg.matchAll(/<image href="([^"]+)"/g)) {
+        assert.ok(existsSync(new URL('../web/' + file, import.meta.url)), file);
+      }
       const parts = [...svg.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => ({
         id,
         getAttribute: name => attributes.get(id + name),
@@ -121,9 +125,19 @@ test('the offline default draws a fox without a model or asset loader', async ()
     },
   };
   const actor = await desktopRenderer(container);
-  assert.equal(actor.figureMode, 'fox');
+  assert.equal(actor.figureMode, 'dafeiyu');
   actor.draw(new Motion().step(0.1));
   assert.match(attributes.get('tailtransform'), /rotate/);
-  assert.equal(await actor.setFigure('unknown'), 'fox');
+  const motion = new Motion();
+  const restingArm = attributes.get('armLtransform');
+  motion.play('wave');
+  for (let i = 0; i < 30; i++) actor.draw(motion.step(1 / 60));
+  assert.notEqual(attributes.get('armLtransform'), restingArm);
+  actor.perform('sleep', value => motion.sleep(value));
+  for (let i = 0; i < 60; i++) actor.draw(motion.step(1 / 60));
+  assert.ok(Number(attributes.get('sleepopacity')) > .95);
+  assert.ok(Number(attributes.get('eyeLopacity')) < .05);
+  assert.equal(await actor.setFigure('fox'), 'dafeiyu');
+  assert.equal(await actor.setFigure('unknown'), 'dafeiyu');
   actor.destroy();
 });
