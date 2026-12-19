@@ -48,9 +48,12 @@ jobs:
           New-Item -ItemType Directory -Force dist/Aka | Out-Null
           Copy-Item target/release/aka-pet.exe dist/Aka/Aka.exe
           Copy-Item target/release/aka-core.exe dist/Aka/aka-core.exe
-          $loader = @(Get-ChildItem -File 'target/release/build/webview2-com-sys-*/out/x64/WebView2Loader.dll')
-          if ($loader.Count -ne 1) { throw "Expected one x64 WebView2 loader, found $($loader.Count)" }
-          Copy-Item -LiteralPath $loader[0].FullName -Destination dist/Aka/WebView2Loader.dll
+          $loader = Get-ChildItem -LiteralPath "$env:CARGO_HOME/registry/src" -Directory |
+            ForEach-Object { Join-Path $_.FullName 'webview2-com-sys-0.39.1/x64/WebView2Loader.dll' } |
+            Where-Object { (Test-Path -LiteralPath $_) -and (Get-FileHash -LiteralPath $_).Hash -eq '86545B66CDB0603BC26B626FB9AD610CB6E71F28D468F5EA66DF23B03DDA96D5' } |
+            Select-Object -First 1
+          if (!$loader) { throw 'Missing verified x64 WebView2 loader' }
+          Copy-Item -LiteralPath $loader -Destination dist/Aka/WebView2Loader.dll
           Copy-Item aka-pet/Start-Aka.ps1 dist/Aka/Start-Aka.ps1
           Copy-Item aka-pet/Recover-Memory.ps1 dist/Aka/Recover-Memory.ps1
           Copy-Item LICENSE,README.md,README_zh.md dist/Aka/
