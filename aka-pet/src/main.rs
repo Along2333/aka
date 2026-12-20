@@ -12,6 +12,7 @@ mod host;
 mod model_text;
 mod settings;
 mod takeover;
+mod supervisor;
 
 use desktop::{get_spatial_state, move_window, pointer, spatial_snapshot, take_release_velocity};
 use host::Client;
@@ -78,6 +79,8 @@ fn connect_with(
     vision_key: &str,
     system_prompt: &str,
 ) -> Result<(Client, String, Value), String> {
+    static CONNECT: Mutex<()> = Mutex::new(());
+    let _connection=CONNECT.lock().unwrap();
     let url = url.trim();
     let model = model.trim();
     let vision_url = vision_url.trim();
@@ -317,7 +320,21 @@ fn current_payload(state: &AppState) -> Value {
 #[tauri::command]
 fn ready(window: Window, state: tauri::State<AppState>) -> Value {
     let _ = window.show();
-    current_payload(&state)
+    let mut v=current_payload(&state);
+    if let Some([profile,act])=&state.settings.lock().unwrap().stable_activity{
+        if v["profile"]==*profile{v["activity"]=json!(act)}
+    }
+    v
+}
+
+#[tauri::command]
+fn stable_activity(state:tauri::State<AppState>,activity:String,profile:String)->Result<(),String>{
+    if !matches!(activity.as_str(),""|"browse-read"|"ponder"|"look"|"jot-note"|"sip-tea"|"write-diary"|"browse-forum"|"watch-video"|"music-sway"|"scroll-phone"){return Err("unknown_pose".into())}
+    if profile!=state.info.lock().unwrap().profile{return Err("profile_changed".into())}
+    let mut cfg=state.settings.lock().unwrap();
+    let next=(!activity.is_empty()).then_some([profile,activity]);
+    if cfg.stable_activity!=next{cfg.stable_activity=next;cfg.save(&state.root)?}
+    Ok(())
 }
 
 fn save_window_pos(app: &AppHandle) {
@@ -863,26 +880,46 @@ async fn update_plan(
 }
 
 #[tauri::command]
-async fn life_settings(state: tauri::State<'_, AppState>, action: String, value: Option<String>) -> Result<Value, String> {
+async fn life_settings(app: AppHandle,state: tauri::State<'_, AppState>, action: String, value: Option<String>) -> Result<Value, String> {
     let command = match action.as_str() {
         "daily" => {
-            let mut action: Value = serde_json::from_str(value.as_deref().unwrap_or("{}")).map_err(|_|"invalid_query")?;
+            let mut action:Value=serde_json::from_str(value.as_deref().unwrap_or("{}")).map_err(|_|"invalid_query")?;
             if action["op"]=="tick"{action["idle"]=json!(desktop::user_idle_seconds()>=60);}
             json!({"op":"daily","session":"desktop","action":action})
         }
+        "unfinished" => json!({"op":"unfinished","session":"desktop","dismiss":value}),
+        "workspace" => {
+            let v:Value=serde_json::from_str(value.as_deref().unwrap_or("{}")).map_err(|_|"invalid_query")?;
+            json!({"op":"workspace","query":v["query"].as_str().unwrap_or(""),"item":v["item"],"offset":v["offset"].as_u64().unwrap_or(0)})
+        },
         "sharing" => json!({"op":"autonomy","session":"desktop","sharing":value.as_deref()==Some("true")}),
         "versions" => json!({"op":"memory","action":"versions","id":value}),
         "personas" => json!({"op":"persona_history"}),
         "snapshot" => json!({"op":"snapshot"}),
         "list" => json!({"op":"snapshots"}),
+        "preview" => json!({"op":"preview_snapshot","name":value}),
         "restore" => json!({"op":"restore_snapshot","name":value}),
         _ => return Err("unknown_action".into()),
     };
     let client = state.core.lock().unwrap().clone().ok_or_else(||"offline".to_owned())?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let current=client.clone();
+    let sync=action=="daily" && matches!(command["action"]["op"].as_str(),Some("schedule"|"decline"|"tick"|"bedtime"));
+    let reply=tauri::async_runtime::spawn_blocking(move || {
         let mut core = client.lock().map_err(|_|"core_busy".to_owned())?;
         core.call(command)
-    }).await.map_err(|_|"worker".to_owned())?
+    }).await.map_err(|_|"worker".to_owned())??;
+    if !state.core.lock().unwrap().as_ref().is_some_and(|v|Arc::ptr_eq(v,&current)){return Err("profile_changed".into())}
+    if sync {
+        if let Some(sleeping)=reply["sleeping"].as_bool(){
+            let mut info=state.info.lock().unwrap();
+            if info.sleeping!=sleeping{
+                info.sleeping=sleeping;
+                let _=app.emit("pet-state",json!({"sleeping":sleeping}));
+                let _=app.emit("scheduled-rest",sleeping);
+            }
+        }
+    }
+    Ok(reply)
 }
 
 #[tauri::command]
@@ -973,18 +1010,17 @@ async fn get_chat_history(state: tauri::State<'_, AppState>) -> Result<Value, St
 }
 
 #[tauri::command]
-async fn clear_history(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<Value, String> {
+async fn clear_history(app: AppHandle, state: tauri::State<'_, AppState>, profile:String, revision:i64, backup:bool) -> Result<Value, String> {
     let client = state
         .core
         .lock()
         .unwrap()
         .clone()
         .ok_or_else(|| "offline".to_owned())?;
+    if profile!=state.info.lock().unwrap().profile{return Err("profile_changed".into())}
     let res = tauri::async_runtime::spawn_blocking(move || {
         let mut core = client.lock().map_err(|_| "core_busy".to_owned())?;
-        let hist = core.call(json!({"op":"history","session":"desktop"}))?;
-        let rev = hist["revision"].as_u64().unwrap_or(0);
-        core.call(json!({"op":"clear","session":"desktop","revision":rev}))
+        core.call(json!({"op":"clear","session":"desktop","revision":revision,"backup":backup}))
     })
     .await
     .map_err(|_| "worker".to_owned())??;
@@ -1141,6 +1177,11 @@ fn spatial_context_line(app: &AppHandle, state: &AppState) -> String {
             parts.push(format!("最近体感: {}（{}秒前）", mem.summary, secs));
         }
     }
+    let info=state.info.lock().unwrap().clone();
+    if info.sleeping{parts.push("正在休息，可以保持睡姿轻声回答".to_owned())}
+    else if let Some([profile,act])=&state.settings.lock().unwrap().stable_activity{
+        if *profile==info.profile {parts.push(format!("当前姿态 {act}，可边做边聊"))}
+    }
     parts.push(format!("用户键鼠: {}", desktop::user_activity_summary()));
     if let Some(win_title) = desktop::foreground_window_summary() {
         parts.push(format!("当前在看窗口: {win_title}"));
@@ -1247,6 +1288,7 @@ async fn chat(
     state: tauri::State<'_, AppState>,
     text: String,
     images: Option<Vec<String>>,
+    resume_id: Option<String>,
 ) -> Result<String, String> {
     let client = state
         .core
@@ -1268,6 +1310,7 @@ async fn chat(
     };
     let mut cmd = request(&effective_text);
     if cmd["op"] == "chat" {
+        if let Some(id)=resume_id{cmd["resumeId"]=json!(id);}
         let ctx = spatial_context_line(&app, &state);
         if !ctx.is_empty() {
             cmd["text"] = json!(format!("{ctx}\n{effective_text}"));
@@ -1314,6 +1357,7 @@ async fn chat(
         let _ = app.emit("chat-running", json!({"epoch":epoch,"busy":false}));
     }
     let reply = reply?;
+    let _ = app.emit("bedtime-changed", ());
     let _ = app.emit("chat-updated", json!({ "updated": true }));
     Ok(reply)
 }
@@ -1649,6 +1693,8 @@ async fn asr_stop_and_transcribe(state: tauri::State<'_, AppState>) -> Result<Va
 
 fn main() {
     let root = env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    #[cfg(windows)]
+    if !supervisor::boot(&root){return}
     let profile = root.join("webview");
     fs::create_dir_all(&profile).expect("Cannot create the WebView2 profile");
     env::set_var("AKA_AGENT_TOOLS", "1");
@@ -1664,12 +1710,13 @@ fn main() {
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             ready,
+            stable_activity,
             quit,
             chat,
             pause_chat,
             pointer,
-            desktop::companion_available,
             get_spatial_state,
+            desktop::avoidance_area,
             move_window,
             take_release_velocity,
             report_touch,
@@ -1745,6 +1792,13 @@ fn main() {
                     })
                     .build()?;
             desktop::attach(&window)?;
+            let closing=app.handle().clone();
+            window.on_window_event(move|event|{
+                if let WindowEvent::CloseRequested{api,..}=event{
+                    api.prevent_close();
+                    shutdown_app(&closing);
+                }
+            });
 
             let settings_win = WebviewWindowBuilder::new(
                 app,
@@ -1870,6 +1924,7 @@ fn main() {
                 tray_builder = tray_builder.icon(icon);
             }
             tray_builder.build(app)?;
+            supervisor::supervise(app.handle().clone());
 
             Ok(())
         })

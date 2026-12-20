@@ -1,8 +1,10 @@
+import { escapeSpot, readingClock } from './comfort.mjs';
+import { poses, dialogueLayer, restingMood } from './continuity.mjs';
 import { Motion, reactions } from './motion.mjs';
 import { desktopRenderer } from './renderer.mjs';
 import { resolveLocale, strings } from './strings.mjs';
 import { startDomI18n, translateText } from './i18n.mjs';
-import { createInbox } from './inbox.mjs';
+import { createInbox, calmDesktop } from './inbox.mjs';
 import { speechBeats, beatHoldMs } from './speech.mjs';
 import { BUILTIN_STICKERS, getStickers, setStickers, renderStickerFragment, tokenizeTypingUnits } from './stickers.mjs';
 
@@ -179,7 +181,7 @@ function startWebVoice(autoSendOnEnd = false) {
     stopVoice();
     if ($('#reply')?.textContent === translateText(uiLang, '正在听你说…')) bubble('');
     if (finalText) {
-      if (autoSendOnEnd && configured && !motion.busy) {
+      if (autoSendOnEnd && configured && !baseText) {
         composer.requestSubmit();
       } else {
         input.focus();
@@ -196,13 +198,11 @@ function startWebVoice(autoSendOnEnd = false) {
 
 async function startNativeVoice(fromHotkey = false) {
   if (nativeRecording) return;
-  if (!motion.awake) sleep(false);
   clearSpeech();
-  clearIdleHold();
   nativeRecording = true;
   voiceActive = true;
   micBtn?.setAttribute('aria-pressed', 'true');
-  action('curious');
+  if (motion.awake && !basePose()) action('curious');
   bubble(fromHotkey ? '正在聆听（松开结束）…' : '正在录音，再点一次结束…', { sticky: true });
   try {
     await invoke('asr_start_recording');
@@ -418,6 +418,54 @@ let activeAsk = null;
 let alarmTimer = null;
 let alarmChecking = false;
 let bubbleHover = false;
+const reading=readingClock();
+let typingSpeed=100, readingSpeed=100, avoidMode='off', yieldScreen=false;
+let lastShift=-Infinity, obstructed=0, checkingArea=false, shiftBack=null, bubbleBase=290;
+function yieldToScreen(value){
+  if (yieldScreen===value) return;
+  yieldScreen=value;
+  document.documentElement.classList.toggle('yield-fullscreen',value);
+  if(value) {hit=false; pauseReader();} else resumeReader();
+}
+async function checkArea(manual=false) {
+  if(composing || voiceActive || activeAsk){yieldToScreen(false);return;}
+  if(checkingArea || press || ragdoll || walker || moveInFlight) return;
+  const mode=avoidMode;
+  if(!manual && mode!=='auto' && !shiftBack) return;
+  checkingArea=true;
+  try{
+    const s=await invoke('avoidance_area');
+    if(!s || press || ragdoll || walker || composing || voiceActive || activeAsk || mode!==avoidMode) return;
+    const now=performance.now();
+    if(shiftBack && !manual){
+      if(now<shiftBack.until || bubbleHover) return;
+      const old=shiftBack;shiftBack=null;
+      if(Math.abs(s.winX-old.dest)<4 && old.x>=s.minX && old.x<=s.maxX && old.y>=s.workY && old.y<=s.railY) moveWindowAsync(old.x,old.y);
+      lastShift=now;
+      return;
+    }
+    const spot=escapeSpot(s,manual);
+    yieldToScreen(spot==='fullscreen');
+    if(!spot || yieldScreen || bubbleHover || hoveringPetOrDock && !manual){obstructed=0;return;}
+    if(!manual && (now-lastShift<15000 || ++obstructed<3))return;
+    if(manual)shiftBack={x:s.winX,y:s.winY,dest:spot.x,until:now+30000};
+    lastShift=now;obstructed=0;
+    moveWindowAsync(spot.x,spot.y);
+  } catch {} finally { checkingArea=false; }
+}
+async function fitReply(){
+  const el=$('#bubble');
+  if(el.hidden) return;
+  const s=await invoke('get_spatial_state').catch(()=>null);
+  if(!s || el.hidden || !s.winW)return;
+  const ratio=s.winW/innerWidth;
+  const a=Math.max(0,(s.workX-s.winX)/ratio), b=Math.min(innerWidth,(s.workX+s.workW-s.winX)/ratio);
+  const top=Math.max(0,(s.workTop-s.winY)/ratio);
+  el.style.setProperty('--room',Math.max(140,b-a-8)+'px');
+  el.style.left=Math.max(a+4+el.offsetWidth/2,Math.min(innerWidth/2,b-4-el.offsetWidth/2))+'px';
+  el.style.bottom=Math.max(6,Math.min(bubbleBase,innerHeight-top-el.offsetHeight-5))+'px';
+}
+
 let hoveringPetOrDock = false;
 let ragdoll = null;
 let walker = null;
@@ -447,9 +495,9 @@ function moveWindowAsync(x, y) {
 }
 
 async function startTaskbarMove(target, gait = 'walk') {
-  if (ragdoll || press || !motion.awake) return;
+  if (avoidMode==='lock' || ragdoll || press || !motion.awake) return;
   const sp = await invoke('get_spatial_state').catch(() => null);
-  if (!sp) return;
+  if (!sp || !motion.awake || press || ragdoll) return;
   const span = Math.max(1, sp.maxX - sp.minX);
   let targetWinX;
   if (target === 'left') targetWinX = sp.minX + span * 0.14;
@@ -666,16 +714,49 @@ let personalActivity=null;
 let idleActTimer = null;
 let idleHoldTimer = null;
 let ambientBrowserAct = null;
+let pinned = null, transient = null, recentMood = null, moodAt = -Infinity;
+let poseWrite = Promise.resolve();
+const sleepActs = new Set(['sleep','bed','go-to-bed','上床','上床睡觉','睡觉','睡眠','打盹']);
+const basePose = () => pinned || ambientBrowserAct || transient;
+function pinPose(next) {
+  if (pinned === next) return;
+  pinned = next;
+  const args = { activity: next || '', profile };
+  poseWrite = poseWrite.then(() => invoke('stable_activity', args)).catch(() => {});
+}
+function choosePosture(value) {
+  clearIdleHold();
+  if (sleepActs.has(value)) { sleep(true); return true; }
+  if (!motion.awake) sleep(false);
+  const key = ({'阅读':'browse-read','看书':'browse-read','发呆':'look','思考':'ponder'})[value] || value;
+  if (!poses.has(key) && !['wake','stand','起床','醒来'].includes(key)) {
+    return actor.perform?.(key, sleep);
+  }
+  pinPose(poses.has(key) ? key : null);
+  if (['wake','stand','起床','醒来'].includes(key)) { actor.setActivity?.(null); return true; }
+  return actor.setActivity?.(key) || actor.perform?.(key, sleep);
+}
+function startThinking() {
+  if (motion.awake && !basePose()) actor.setActivity?.('ponder');
+}
+async function checkRecovery(message) {
+  if (!configured) return;
+  try {
+    const rows = await invoke('life_settings',{action:'unfinished',value:null});
+    if (!motion.busy && !activeAsk && (rows.length || message)) bubble(rows.length ? '上次还有没答完的消息。打开设置里的对话可以查看或继续。' : message);
+  } catch { if (message) bubble(message); }
+}
 
 function clearIdleHold() {
+  transient = null;
   clearTimeout(idleHoldTimer);
   idleHoldTimer = null;
 }
 
 function restoreAmbientActivity() {
   if (!motion.awake || motion.busy || press || ragdoll || walker) return;
-  if (ambientBrowserAct) {
-    actor.setActivity?.(ambientBrowserAct);
+  if (basePose()) {
+    actor.setActivity?.(basePose());
   } else {
     actor.setActivity?.(null);
   }
@@ -704,7 +785,7 @@ function scheduleIdleAct() {
   idleActTimer = setTimeout(() => {
     idleActTimer = null;
     if (
-      motion.awake && !motion.busy && !composing && !press && !ragdoll && !walker &&
+      !pinned && motion.awake && !motion.busy && !composing && !press && !ragdoll && !walker &&
       $('#bubble').hidden && !document.hidden
     ) {
       if (ambientBrowserAct) {
@@ -713,8 +794,10 @@ function scheduleIdleAct() {
         const act = pickIdleAct();
         if (actor.setActivity?.(act)) {
           clearIdleHold();
+          transient = act;
           idleHoldTimer = setTimeout(() => {
             idleHoldTimer = null;
+            transient = null;
             if (!motion.busy) restoreAmbientActivity();
           }, 6500 + Math.random() * 4000);
         } else {
@@ -750,7 +833,7 @@ function scheduleRoam() {
   roamTimer = setTimeout(async () => {
     roamTimer = null;
     if (roamMode === 'off') return;
-    if (!ragdoll && !press && !composing && !walker && !motion.busy && motion.awake) {
+    if (!yieldScreen && !shiftBack && avoidMode!=='lock' && !basePose() && !ragdoll && !press && !composing && !walker && !motion.busy && motion.awake) {
       const sp = await invoke('get_spatial_state').catch(() => null);
       if (sp && sp.altitude <= 6) {
         const span = Math.max(1, sp.maxX - sp.minX);
@@ -766,10 +849,16 @@ function scheduleRoam() {
 }
 
 let profile = '', inboxTimer;
+async function roomForMessage(){
+  const area=await invoke('avoidance_area');
+  return !!area && calmDesktop(area,escapeSpot(area)==='fullscreen');
+}
 const inbox = createInbox({
+  storage:{getItem:key=>localStorage.getItem(key),setItem:(key,value)=>localStorage.setItem(key,value)},
+  recheck:roomForMessage,
   request: (profile, ack) => invoke('reflection_inbox', { profile, ack }),
-  available: () => configured && motion.awake && !motion.busy && !composing &&
-    !press && !ragdoll && $('#bubble').hidden && !document.hidden,
+  available: () => !yieldScreen && configured && motion.awake && !motion.busy && !composing &&
+    !press && !ragdoll && !voiceActive && !activeAsk && !chatRunning && !walker && $('#bubble').hidden && !document.hidden,
   show(reply) {
     speak(reply);
   },
@@ -780,8 +869,10 @@ function listenForReflections(seconds) {
   inbox.select(seconds > 0 ? profile : '');
   if (!profile || !seconds) return;
   const poll = async () => {
-    try { if(await invoke('companion_available')) await inbox.poll(); }
-    catch(err){console.warn('Inbox unavailable',err);}
+    try {
+      if(!await roomForMessage())return;
+      await inbox.poll();
+    } catch(err){console.warn('Inbox unavailable',err);}
   };
   inboxTimer = setInterval(poll, 4000);
   poll();
@@ -791,12 +882,25 @@ function applySettings(payload) {
   if (!payload) return;
   if (typeof payload.configured === 'boolean') configured = payload.configured;
   if (typeof payload.profile === 'string') {
+    if (profile !== payload.profile) {
+      bedtimeActive=false;restSerial++;
+      pinned = null;
+      ambientBrowserAct = null;
+      recentMood = null;
+      clearIdleHold();
+      actor.setActivity?.(null);
+    }
     profile = payload.profile;
+    if (poses.has(payload.activity)) pinned = payload.activity;
     if (typeof payload.sleeping === 'boolean') sleep(payload.sleeping, false);
     listenForReflections(payload.autonomySeconds);
   }
   const s = payload.settings;
   if (!s) return;
+  typingSpeed=s.typingSpeed||100;readingSpeed=s.readingSpeed||100;
+  avoidMode=s.avoidMode||'off';
+  if(avoidMode!=='auto') yieldToScreen(false);
+  if(avoidMode==='lock'){stopWalk();shiftBack=null;}
   if (s.asrEngine) asrEngine = s.asrEngine;
   asrAutoSend = s.asrAutoSend !== false;
   if (s.asrLanguage) asrLang = s.asrLanguage;
@@ -814,7 +918,7 @@ function applySettings(payload) {
     renderComposerImages();
   }
   if (s.figureMode && actor.setFigure) {
-    actor.setFigure(s.figureMode).catch(err => console.warn('Switch figure failed', err));
+    actor.setFigure(s.figureMode).then(restoreAmbientActivity).catch(err => console.warn('Switch figure failed', err));
   }
   const nextRoam = ['off', 'calm', 'free'].includes(s.roamMode) ? s.roamMode : 'calm';
   if (nextRoam !== roamMode || (!roamTimer && nextRoam !== 'off')) {
@@ -834,6 +938,7 @@ function applySettings(payload) {
   $('#actor').style.transform = `scale(${scale / 100})`;
   dock.style.width = `${Math.round(160 + 88 * (scale / 100))}px`;
   const bubbleBottom = Math.min(350, Math.max(88, Math.round(268 * (scale / 100) + 22)));
+  bubbleBase=bubbleBottom;
   $('#bubble').style.bottom = `${bubbleBottom}px`;
   const thinkCloud = $('#think-cloud');
   if (thinkCloud) thinkCloud.style.bottom = `${Math.max(84, bubbleBottom - 16)}px`;
@@ -846,13 +951,32 @@ function applySettings(payload) {
   }
 }
 
+let bedtimeActive=false, restSerial=0, checkingRest=false;
+async function checkBedtime(){
+  if(checkingRest || !profile) return;
+  const id=restSerial, current=profile;
+  checkingRest=true;
+  try{
+    const result=await invoke('life_settings',{action:'daily',value:JSON.stringify({op:'bedtime'})});
+    if(current!==profile || id!==restSerial || typeof result?.sleeping!=='boolean')return;
+    bedtimeActive=Boolean(result.bedtimeActive);
+    if(result.sleeping===motion.awake) sleep(result.sleeping,false);
+  }catch{}finally{checkingRest=false;}
+}
 function sleep(value, notify = true) {
-  if (value === motion.awake) motion.sleep(value);
+  if (notify && bedtimeActive && value) return;
+  if (notify) {restSerial++;if(!value) bedtimeActive=false;}
+  if (value === motion.awake) {
+    if (value && motion.held) motion.grab(false);
+    motion.sleep(value);
+    if (value) { stopWalk(); clearIdleHold(); if (notify) pinPose(null); }
+    else restoreAmbientActivity();
+  }
   if (notify) invoke('sync_pet_state', { sleeping: !motion.awake }).catch(() => {});
 }
 
 function action(kind) {
-  if (!motion.awake) sleep(false);
+  if (!motion.awake) return;
   motion.play(kind);
 }
 
@@ -877,8 +1001,7 @@ function showPetAsk({ id, question, options }) {
   clearSpeech();
   clearAsk(true);
   activeAsk = { id, question, options };
-  if (!motion.awake) sleep(false);
-  motion.play('curious', 1.4);
+  if (motion.awake && !basePose()) motion.play('curious', 1.4);
   renderReply(question);
   const box = $('#ask-options');
   if (box) {
@@ -917,7 +1040,7 @@ function startAlarmPolling() {
       if (due.length > 0) {
         const first = due[0];
         await invoke('poll_alarms', { ack: first.id }).catch(() => {});
-        if (!motion.awake) sleep(false);
+        if (!motion.awake && !bedtimeActive) sleep(false);
         speak(`[wave] 提醒时间到啦：${first.label}`);
       }
     } catch {} finally {
@@ -943,6 +1066,7 @@ function setThinkingCloud(active, label = '') {
 }
 
 function clearSpeech() {
+  reading.set(0);
   clearTimeout(bubbleTimer);
   clearTimeout(typeTimer);
   bubbleTimer = null;
@@ -951,25 +1075,27 @@ function clearSpeech() {
   $('#bubble').classList.remove('has-more');
 }
 
+function pauseReader(){reading.pause();clearTimeout(bubbleTimer);bubbleTimer=null;}
 function scheduleBubbleHide(ms) {
+  reading.set(ms*readingSpeed/100);
+  resumeReader();
+}
+function resumeReader(){
+  if(bubbleHover || yieldScreen || activeAsk || $('#bubble').hidden) return;
+  const ms=reading.resume();
   clearTimeout(bubbleTimer);
   bubbleTimer = null;
   if (!ms || ms <= 0) return;
   bubbleTimer = setTimeout(() => {
     bubbleTimer = null;
-    if (bubbleHover) return;
+    if (bubbleHover || yieldScreen) return;
     if (speechState && speechState.index + 1 < speechState.beats.length) {
       playSpeechBeat(speechState.index + 1);
       return;
     }
-    const sleepAfter = Boolean(speechState?.sleepAfter);
     clearSpeech();
     $('#bubble').hidden = true;
-    if (sleepAfter) {
-      sleep(true, true);
-    } else {
-      restoreAmbientActivity();
-    }
+    if (motion.awake) restoreAmbientActivity();
   }, ms);
 }
 
@@ -991,11 +1117,7 @@ function finishCurrentBeat() {
   speechState.done = true;
   renderReply(beat.text);
   const isLast = speechState.index >= speechState.beats.length - 1;
-  if (isLast && speechState.sleepAfter) {
-    speechState.sleepAfter = false;
-    sleep(true, true);
-  }
-  if (!bubbleHover) scheduleBubbleHide(beatHoldMs(beat.text, isLast));
+  scheduleBubbleHide(beatHoldMs(beat.text, isLast));
 }
 
 function playSpeechBeat(index) {
@@ -1009,6 +1131,7 @@ function playSpeechBeat(index) {
   bubbleTimer = null;
   typeTimer = null;
 
+  reading.set(0);
   const beat = speechState.beats[index];
   speechState.index = index;
   speechState.shown = 0;
@@ -1017,10 +1140,13 @@ function playSpeechBeat(index) {
   const total = speechState.beats.length;
   $('#bubble').classList.toggle('has-more', total > 1);
 
-  if (!motion.awake) sleep(false);
-  if (beat.act) actor.perform?.(beat.act, v => sleep(v, true));
-  motion.play(beat.mood, Math.min(6, 0.55 + beat.text.length * 0.085));
-  if (beat.move) startTaskbarMove(beat.move.target, beat.move.gait);
+  const layer = dialogueLayer(motion.awake, basePose(), beat);
+  if (!bedtimeActive && layer.release) choosePosture('wake');
+  else if (!bedtimeActive && layer.next && layer.next !== basePose()) choosePosture(layer.next);
+  if (!bedtimeActive && layer.gesture) actor.perform?.(layer.gesture, sleep);
+  if (beat.mood !== recentMood) { recentMood = beat.mood; moodAt = performance.now(); }
+  if (motion.awake) motion.play(beat.mood, Math.min(6, 0.55 + beat.text.length * 0.085), Boolean(basePose()));
+  if (!bedtimeActive && layer.move) startTaskbarMove(layer.move.target, layer.move.gait);
 
   $('#reply').textContent = '';
   $('#reply').scrollTop = 0;
@@ -1045,7 +1171,7 @@ function playSpeechBeat(index) {
       return;
     }
     const delay = unit.isSticker ? 70 : (TYPE_PAUSE.test(unit.token) ? 165 : 46);
-    typeTimer = setTimeout(step, delay);
+    typeTimer = setTimeout(step, delay*100/typingSpeed);
   };
   typeTimer = setTimeout(step, 30);
 }
@@ -1054,20 +1180,18 @@ function speak(rawText) {
   setThinkingCloud(false);
   clearSpeech();
   clearAsk(false);
-  const beats = speechBeats(rawText);
+  const beats = speechBeats(rawText, {initialMood:restingMood(affectState, recentMood, performance.now()-moodAt)});
   if (!beats.length) {
+    if (/^\s*\[act:(sleep|bed|上床|上床睡觉|睡觉)\]\s*$/i.test(rawText)) sleep(true);
     $('#bubble').hidden = true;
     return;
   }
-  const isSleepAct = a => typeof a === 'string' && ['sleep', '睡觉', '打盹'].includes(a.trim().toLowerCase());
-  let sleepAfter = false;
-  for (const b of beats) {
-    if (isSleepAct(b.act)) {
-      sleepAfter = true;
-      delete b.act;
-    }
+  const sleepNow = beats.some(b => sleepActs.has(b.act?.trim().toLowerCase()));
+  if (sleepNow) {
+    sleep(true);
+    for (const beat of beats) { delete beat.act; delete beat.move; }
   }
-  speechState = { beats, index: 0, shown: 0, done: false, sleepAfter };
+  speechState = { beats, index: 0, shown: 0, done: false };
   playSpeechBeat(0);
 }
 
@@ -1085,22 +1209,8 @@ function bubble(rawText, { sticky = false } = {}) {
   }
 }
 
-$('#bubble').addEventListener('pointerenter', () => {
-  bubbleHover = true;
-  clearTimeout(bubbleTimer);
-  bubbleTimer = null;
-});
-$('#bubble').addEventListener('pointerleave', () => {
-  bubbleHover = false;
-  if ($('#bubble').hidden || activeAsk) return;
-  if (speechState) {
-    if (!speechState.done) return;
-    const hasMore = speechState.index + 1 < speechState.beats.length;
-    scheduleBubbleHide(hasMore ? 1100 : 2600);
-  } else {
-    scheduleBubbleHide(3000);
-  }
-});
+$('#bubble').addEventListener('pointerenter',()=>{bubbleHover=true;pauseReader();});
+$('#bubble').addEventListener('pointerleave',()=>{bubbleHover=false;resumeReader();});
 $('#bubble').addEventListener('click', e => {
   if (!speechState || e.target.closest('#dismiss')) return;
   if (window.getSelection?.().toString()) return;
@@ -1182,9 +1292,19 @@ composer.onsubmit = async e => {
   const text = input.value.trim();
   const imagesToSend = pendingImages.slice();
   if (!text && !imagesToSend.length) return;
+  if (!imagesToSend.length && ['继续','接着说','继续上次的对话'].includes(text)) {
+    const pending=await invoke('life_settings',{action:'unfinished',value:null}).catch(()=>[]);
+    if (pending.length && input.value.trim()===text) {
+      await invoke('open_settings');
+      await window.__TAURI__.event.emit('review-unfinished', null);
+      input.value='';
+      fold();
+      return;
+    }
+  }
   if (text.startsWith('/act ')) {
     const name = text.slice(5).trim();
-    if (!actor.perform?.(name, sleep)) { bubble('? ' + name); return; }
+    if (!choosePosture(name)) { bubble('? ' + name); return; }
     input.value = '';
     bubble('');
     fold();
@@ -1222,29 +1342,26 @@ composer.onsubmit = async e => {
   pendingImages = [];
   renderComposerImages();
   fold();
-  clearIdleHold();
-  if (!actor.setActivity?.('ponder') && !actor.perform?.('ponder', v => sleep(v, true))) {
-    action('curious');
-  }
+  startThinking();
   setThinkingCloud(true);
   try {
     const result = await invoke('chat', { text, images: imagesToSend.length ? imagesToSend : null });
     if (serial !== chatSerial) return;
-    actor.setActivity?.(ambientBrowserAct || null);
+    if (motion.awake) actor.setActivity?.(basePose());
     speak(result);
     syncAffectEmbodiment();
   } catch (err) {
     if (serial !== chatSerial || String(err) === 'interrupted') return;
     if (String(err) === 'user_takeover') { bubble('已暂停电脑操作。'); return; }
     if (String(err) === 'paused') return;
-    actor.setActivity?.(ambientBrowserAct || null);
+    if (motion.awake) actor.setActivity?.(basePose());
     setThinkingCloud(false);
     if (!input.value) input.value = text;
     if (!pendingImages.length && imagesToSend.length) {
       pendingImages = imagesToSend;
       renderComposerImages();
     }
-    action('sad');
+    if (motion.awake && !basePose()) action('sad');
     const code = String(err || '').trim();
     const errHints = {
       model_auth_failed: '暂时无法回复：API 密钥认证失败（401/403），请检查密钥。',
@@ -1281,11 +1398,11 @@ document.addEventListener('pointerdown', e => {
 
 function track(x, y) {
   if (press && !press.moved && Math.hypot(press.x - x, press.y - y) > 5) {
-    press.moved = true;
+    press.moved = true;lastShift=performance.now();shiftBack=null;
     stopWalk();
     stopRagdoll();
-    if (!motion.awake) sleep(false);
-    motion.grab(true);
+    if (!motion.awake && !bedtimeActive) sleep(false);
+    if (!bedtimeActive) motion.grab(true);
   }
 }
 
@@ -1298,6 +1415,7 @@ function end(click) {
   actor.setDragVelocity?.(0, 0);
   if (motion.held) motion.grab(false);
   if (moved) {
+    if (bedtimeActive) return;
     startRagdollDrop();
     return;
   }
@@ -1310,7 +1428,7 @@ function end(click) {
   }
   lastTouch.at = now;
   invoke('report_touch', { zone, count: lastTouch.count }).catch(() => {});
-  if (!motion.awake) sleep(false);
+  if (!motion.awake) { if (!bedtimeActive) sleep(false); }
   else {
     clearIdleHold();
     const zoneActs = {
@@ -1339,7 +1457,7 @@ async function pointer() {
   const grab = press?.moved ? [press.x, press.y] : null;
   const previous = hit;
   try {
-    const [x, y, held, vx = 0, vy = 0] = await invoke('pointer', { grab, interactive: hit || !!press, scale: devicePixelRatio });
+    const [x, y, held, vx = 0, vy = 0] = await invoke('pointer', { grab, interactive: !yieldScreen && (hit || !!press), scale: devicePixelRatio });
     actor.setDragVelocity?.(held && grab ? vx : 0, held && grab ? vy : 0);
     if (press && !held && grab) end(false);
     const el = document.elementFromPoint(x, y);
@@ -1349,7 +1467,7 @@ async function pointer() {
     hoveringPetOrDock = onActor || onDock;
     if (hoveringPetOrDock) showDock(false);
     else scheduleHideDock();
-    hit = onActor || onDock || onUi;
+    hit = !yieldScreen && (onActor || onDock || onUi);
     near = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
     motion.gaze((x - innerWidth / 2) / 240, (y - innerHeight + 205) / 190);
   } catch {
@@ -1369,18 +1487,30 @@ actor.draw(motion.pose);
 requestAnimationFrame(frame);
 const initial = await invoke('ready');
 applySettings(initial);
+if(typeof ResizeObserver!=='undefined')new ResizeObserver(fitReply).observe($('#bubble'));
+setInterval(()=>{checkArea();if(!$('#bubble').hidden)fitReply();},650);
+restoreAmbientActivity();
+checkRecovery();
 refreshUserStickers();
 syncAffectEmbodiment();
-setInterval(()=>{
-  if(!configured || motion.busy || composing)return;
-  syncAffectEmbodiment();
-  invoke('life_settings',{action:'daily',value:JSON.stringify({op:'tick'})}).catch(()=>{});
-},60000);
 scheduleIdleAct();
 startAlarmPolling();
 pointer();
 
 try {
+  await listen('scheduled-rest', e=>sleep(Boolean(e.payload),false));
+  await listen('bedtime-changed',()=>checkBedtime());
+  checkBedtime();
+  const restTimer=setInterval(checkBedtime,5000);
+  window.addEventListener('pagehide',()=>clearInterval(restTimer),{once:true});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkBedtime()});
+  const tickDaily=()=>{
+    if(configured && !motion.busy && !composing && !press && !walker && !ragdoll && !voiceActive && !activeAsk && $('#bubble').hidden)
+      invoke('life_settings',{action:'daily',value:JSON.stringify({op:'tick'})}).catch(()=>{});
+  };
+  setInterval(()=>{tickDaily();if(!motion.busy && !composing)syncAffectEmbodiment();},60000);
+  tickDaily();
+  await listen('recovery-status', e => checkRecovery(e.payload));
   await listen('settings-changed', e => applySettings(e.payload));
   await listen('autonomy-changed', e => listenForReflections(e.payload));
   await listen('settings-visibility', e => {
@@ -1395,7 +1525,7 @@ try {
     const payload = e.payload;
     if (payload && typeof payload === 'object') {
       ambientBrowserAct = payload.open && typeof payload.act === 'string' ? payload.act : null;
-      if (motion.awake && !press && !ragdoll && !idleHoldTimer) {
+      if (!pinned && motion.awake && !press && !ragdoll && !idleHoldTimer) {
         if (ambientBrowserAct) {
           clearIdleHold();
           actor.setActivity?.(ambientBrowserAct);
@@ -1407,7 +1537,7 @@ try {
   });
   await listen('agent-act', e => {
     const act = typeof e.payload === 'string' ? e.payload.trim() : '';
-    if (act && motion.awake) {
+    if (act && motion.awake && !basePose()) {
       clearIdleHold();
       if (!actor.setActivity?.(act) && !actor.perform?.(act, v => sleep(v, true))) {
         motion.play('curious', 1.2);
@@ -1452,9 +1582,7 @@ try {
     clearAsk(false);
     if (chatRunning) {
       clearSpeech();
-      clearIdleHold();
-      if (!motion.awake) sleep(false);
-      actor.setActivity?.('ponder');
+      startThinking();
     } else {
       restoreAmbientActivity();
     }
@@ -1462,16 +1590,12 @@ try {
   });
   await listen('pet-command', e => {
     const { kind, value } = e.payload ?? {};
-    if (kind === 'sleep') {
+    if (kind === 'yield') { checkArea(true); } else if (kind === 'sleep') {
       sleep(Boolean(value));
     } else if (kind === 'thinking') {
       if (value === 'start') {
-        if (!motion.awake) sleep(false);
-        clearIdleHold();
         motion.busy = true;
-        if (!actor.setActivity?.('ponder') && !actor.perform?.('ponder', v => sleep(v, true))) {
-          action('curious');
-        }
+        startThinking();
         setThinkingCloud(true);
       } else {
         setThinkingCloud(false);
@@ -1479,15 +1603,11 @@ try {
         restoreAmbientActivity();
       }
     } else if (kind === 'act' && typeof value === 'string') {
-      if (!motion.awake) sleep(false);
-      clearIdleHold();
-      if (!actor.setActivity?.(value) && !actor.perform?.(value, v => sleep(v, true))) {
-        action('wave');
-      }
+      if (!choosePosture(value)) action('wave');
     } else if (kind === 'say' && typeof value === 'string') {
       setThinkingCloud(false);
       motion.busy = false;
-      actor.setActivity?.(ambientBrowserAct || null);
+      if (motion.awake) actor.setActivity?.(basePose());
       speak(value);
     }
   });

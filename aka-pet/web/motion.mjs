@@ -76,7 +76,7 @@ export class Motion {
     this.length = 0;
     if (value) this.velocity = 0;
   }
-  play(action, speech = 0) {
+  play(action, speech = 0, stationary = false) {
     if (this.held || !Object.hasOwn(duration, action)) return;
     this.awake = true;
     this.action = action;
@@ -84,7 +84,7 @@ export class Motion {
     this.age = 0;
     this.length = duration[action];
     this.talking = speech;
-    if (!this.reduced && ['hop', 'joy', 'twirl'].includes(action) && this.height === 0)
+    if (!stationary && !this.reduced && ['hop', 'joy', 'twirl'].includes(action) && this.height === 0)
       this.velocity = action === 'hop' ? 296 : 210;
   }
   get active() {

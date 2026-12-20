@@ -43,8 +43,12 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
     Status {},
+    Daily {session:String,#[serde(default)] action:Value},
+    Unfinished {session:String, #[serde(default)] dismiss:Option<String>},
+    Workspace {#[serde(default)] query:String, #[serde(default)] item:Option<String>, #[serde(default)] offset:usize},
     Snapshot {},
     Snapshots {},
+    PreviewSnapshot {name:String},
     RestoreSnapshot { name:String },
     PersonaHistory {},
     Read {
@@ -69,7 +73,6 @@ enum Command {
     Think {
         session: String,
     },
-    Daily {session:String,action:Value},
     Autonomy(crate::autonomy::Settings),
     Inbox {
         ack: Option<String>,
@@ -105,6 +108,8 @@ enum Command {
     },
     Clear {
         session: String,
+        #[serde(default)]
+        backup: bool,
         revision: i64,
     },
     Cancel {
@@ -115,6 +120,8 @@ enum Command {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
+    #[serde(default,rename="resumeId")]
+    resume_id: Option<String>,
     #[serde(default)]
     epoch: u64,
     session: String,
@@ -130,6 +137,7 @@ struct Input {
 }
 
 struct Job {
+    resume_id: Option<String>,
     epoch: u64,
     id: u32,
     session: String,
@@ -197,11 +205,12 @@ impl Runtime {
             model.as_ref().map_err(|e| *e)?;
         }
         let path = dir.join("dialogue.sqlite3");
-        let dialogues = Dialogues::open(&path)?;
+        let mut dialogues = Dialogues::open(&path)?;
         let store = Store::open(&dir.join("aka.sqlite3"))?;
         store.attach_dialogues(&path)?;
         let boot=crate::life::BootObservation::open(&dialogues,chrono::Utc::now().timestamp())?;
         if model.is_ok(){boot.resume_rest(&dialogues)?;}
+        dialogues.sync_bed(store.local_time(chrono::Utc::now())?)?;
         Ok(Self {
             directory: dir.into(),
             mind: Mind::default(),
@@ -225,6 +234,7 @@ impl Runtime {
 
     fn enqueue(&mut self, id: u32, input: Input, source: Source) -> Result<(), &'static str> {
         let Input {
+            resume_id,
             epoch,
             session,
             text,
@@ -262,6 +272,7 @@ impl Runtime {
             TURN_TIMEOUT
         };
         self.queue.push_back(Job {
+            resume_id,
             epoch,
             id,
             session,
@@ -357,8 +368,6 @@ impl Runtime {
             if pending["pending"]==true && pending["id"]==id {
                 let now=self.store.local_time(chrono::Utc::now())?;
                 self.dialogues.confirm_share(&pending,&now.to_rfc3339())?;
-                let mut state=Companion::load(&self.dialogues,&policy.session,now)?;
-                state.sent(now.timestamp());state.save(&self.dialogues,&policy.session)?;
                 return Ok(json!({"accepted":id}));
             }
             self.dialogues
@@ -371,11 +380,13 @@ impl Runtime {
             return Ok(json!(null));
         }
         let ctx = self.mind.context(&mut self.store, "")?;
+        let state=Companion::load(&self.dialogues,&policy.session,now)?;
+        let criteria=crate::outreach::Relevance::load(&self.dialogues,&policy.session,&state,&ctx.visibility,now)?;
         let stale=if let Some(evidence)=pending["evidence"].as_object(){
             let id=evidence["id"].as_str().unwrap_or_default();
             let (_,st)=FrontierState::load(&self.store)?;
             match evidence["kind"].as_str(){
-                Some("subscription")=> !self.permissions.browser || !Companion::load(&self.dialogues,&policy.session,now)?.sources(now.timestamp(),&ctx.visibility).iter().any(|n|n["key"]==evidence["key"] && n["excerpt"]==evidence["excerpt"]),
+                Some("post")=>!self.permissions.browser||!self.dialogues.post_live(&policy.session,&pending["evidence"],now,&ctx.visibility),
                 Some("project")=> !st.projects.iter().any(|v|v.id==id && v.progress_notes.last().is_some_and(|note|evidence["key"]==format!("project:{id}:{}",crate::life::text_key(note)))),
                 Some("discovery")=> !st.discoveries.iter().any(|v|v.id==id),
                 Some("topic")=> !self.dialogues.load(&policy.session)?.topics.present(&ctx.visibility).as_array().unwrap().iter().any(|v|v["id"]==id),
@@ -384,7 +395,7 @@ impl Runtime {
                 _=>true,
             }
         }else{false};
-        if stale || !ctx.visibility.allows(pending["evidence"]["excerpt"].as_str().unwrap_or("")) || !ctx.visibility.allows(pending["reply"].as_str().unwrap_or(""))
+        if stale || !criteria.current(&pending,state.last_chat) || !ctx.visibility.allows(pending["evidence"]["excerpt"].as_str().unwrap_or("")) || !ctx.visibility.allows(pending["reply"].as_str().unwrap_or(""))
             || pending["references"]
             .as_array()
             .unwrap()
@@ -429,40 +440,13 @@ impl Runtime {
                 Ok(Command::Transcript { session, filter }) => self.dialogues.transcript(
                     &self.directory, &session, &filter, filter.source.as_deref().unwrap_or("aka"), None),
                 Ok(Command::Archive(query)) => crate::archive::search(&self.directory, query),
-                Ok(Command::Daily{session,action})=>{
-                    let tick=action["op"]=="tick";
-                    if tick && (active.is_some()||!self.queue.is_empty()){Ok(json!({"busy":true}))}
-                    else{
-                        self.store.local_time(chrono::Utc::now()).and_then(|now|{
-                            let view=if tick{crate::journal::Visibility::default()}else{self.mind.context(&mut self.store,"")?.visibility};
-                            if tick && action["idle"].is_boolean(){
-                                let mut st=Companion::load(&self.dialogues,&session,now)?;
-                                if st.config.subscribe{st.idle_at=if action["idle"]==true{now.timestamp()}else{0};st.save(&self.dialogues,&session)?;}
-                            }
-                            if action["companion"]==true && !tick{
-                                if active.is_some_and(|j|j.automatic && j.session==session) && action["op"]!="get" {cancel=true;}
-                                let mut x=Companion::host(&self.dialogues,&session,&action,now,&view,self.permissions.browser)?;
-
-                                if let Ok((_,mut f))=FrontierState::load(&self.store){
-                                    f.affect.decay_to(now);
-                                    let info=f.context_view(now);
-                                    x["activity"]=crate::companion::activity(&info,now,Companion::load(&self.dialogues,&session,now)?.available(now.timestamp()));
-                                    for k in ["projects","selfModel","affect","seeds"]{
-                                        if view.line(&info[k].to_string()){x[k]=info[k].clone()}
-                                    }
-                                    if let Some(obj)=x["selfModel"].as_object_mut(){obj.remove("recentDiary");}
-                                }
-                                Ok(x)
-                            }else{Ok(json!({}))}
-                        })
-                    }
-                }
                 Ok(Command::Status {}) => self.store.status(),
                 Ok(Command::Probe {}) => {
                     self.pending_probe = Some(id);
                     return Ok(false);
                 }
                 Ok(Command::Snapshot {}) => crate::recovery::snapshot(&self.store,&self.directory,false),
+                Ok(Command::PreviewSnapshot{name}) => crate::recovery::preview(&self.store,&self.directory,&name),
                 Ok(Command::Snapshots {}) => crate::recovery::list(&self.directory),
                 Ok(Command::RestoreSnapshot{name}) => crate::recovery::restore(&self.store,&self.directory,&name),
                 Ok(Command::PersonaHistory {}) => self.store.personas(),
@@ -486,7 +470,6 @@ impl Runtime {
                     cua,
                     terminal,
                 }) => {
-                    if !browser && self.permissions.browser {cancel=active.is_some_and(|j|j.automatic);}
                     self.permissions = ToolPermissions {
                         browser,
                         screen_view,
@@ -524,6 +507,7 @@ impl Runtime {
                 }
                 Ok(Command::Think { session }) => {
                     let input = Input {
+                        resume_id: None,
                         epoch: 0,
                         session,
                         text: "idle".into(),
@@ -542,6 +526,54 @@ impl Runtime {
                     revision,
                     documents,
                 }) => self.store.write(revision, documents),
+                Ok(Command::Daily{session,action})=>{
+                    let tick=action["op"]=="tick";
+                    if action["op"]=="bedtime" && session=="desktop"{
+                        self.store.local_time(chrono::Utc::now()).and_then(|now|{
+                            let status=self.dialogues.bed_status(now)?;
+                            if status["bedtimeActive"]==true && active.is_some_and(|j|j.automatic){cancel=true;}
+                            Ok(status)
+                        })
+                    }else if tick && (active.is_some()||!self.queue.is_empty()){Ok(json!({"busy":true}))}
+                    else{
+                        self.store.local_time(chrono::Utc::now()).and_then(|now|{
+                            let view=if tick{crate::journal::Visibility::default()}else{self.mind.context(&mut self.store,"")?.visibility};
+                            if tick && action["idle"].is_boolean(){
+                                let mut st=Companion::load(&self.dialogues,&session,now)?;
+                                if st.config.subscribe{st.idle_at=if action["idle"]==true{now.timestamp()}else{0};st.save(&self.dialogues,&session)?;}
+                            }
+                            if action["companion"]==true{
+                                if active.is_some_and(|j|j.automatic && j.session==session) && action["op"]!="get" {cancel=true;}
+                                let mut x=Companion::host(&self.dialogues,&session,&action,now,&view,self.permissions.browser)?;
+                                if matches!(action["op"].as_str(),Some("save"|"dropNote"|"fixNote")){self.dialogues.purge_subscriptions(&session)?;}
+                                let planner=Companion::load(&self.dialogues,&session,now)?;
+                                x["agenda"]=planner.agenda_view(&mut self.store,&view,self.permissions.browser,&self.dialogues.policy()?,now,&session)?;
+                                x["agenda"]["unobservedSeconds"]=self.boot.facts(&self.dialogues,&session)?["unobservedSecondsBeforeOpen"].clone();
+                                if let Ok((_,mut f))=FrontierState::load(&self.store){
+                                    f.affect.decay_to(now);
+                                    let info=f.context_view(now);
+                                    x["activity"]=crate::companion::activity(&info,now,Companion::load(&self.dialogues,&session,now)?.available(now.timestamp()));
+                                    for k in ["projects","selfModel","affect","seeds"]{
+                                        if view.line(&info[k].to_string()){x[k]=info[k].clone()}
+                                    }
+                                    if let Some(obj)=x["selfModel"].as_object_mut(){obj.remove("recentDiary");}
+                                }
+                                Ok(x)
+                            }else{self.dialogues.daily(&session,&action,now,&view,self.permissions.browser)}
+                        })
+                    }
+                }
+                Ok(Command::Unfinished{session,dismiss}) => {
+                    self.mind.context(&mut self.store,"").and_then(|ctx|self.dialogues.unfinished(&session,dismiss.as_deref(),&ctx.visibility))
+                },
+                Ok(Command::Workspace{query,item,offset})=>{
+                    self.mind.context(&mut self.store,"").and_then(|ctx|{
+                        let now=self.store.local_time(chrono::Utc::now())?;
+                        let state=Companion::load(&self.dialogues,"desktop",now)?;
+                        let extra=if self.permissions.browser {state.glossary(&ctx.visibility)}else{String::new()};
+                        crate::workspace::catalog(&mut self.store,&ctx.visibility,&query,item.as_deref(),offset,true,&extra)
+                    })
+                },
                 Ok(Command::Runtime {}) => self.dialogues.policy().map(|policy| {
                     json!({
                         "policy":policy,
@@ -559,21 +591,20 @@ impl Runtime {
                     if !paused.is_empty() { data["paused"] = json!(paused); }
                     Ok(data)
                 }),
-                Ok(Command::Clear { session, revision }) => {
+                Ok(Command::Clear { session, revision, backup }) => {
                     if active.is_some_and(|a| a.session == session)
                         || self.queue.iter().any(|j| j.session == session)
                     {
                         Err("session_busy")
                     } else {
-                        self.dialogues
-                            .save(
-                                &session,
-                                &History {
-                                    revision,
-                                    ..History::default()
-                                },
-                            )
-                            .map(|revision| json!({"revision":revision}))
+                        (|| {
+                            if self.dialogues.load(&session)?.revision!=revision{return Err("session_conflict")}
+                            let saved=if backup {Some(crate::recovery::snapshot(&self.store,&self.directory,false)?)}else{None};
+                            let revision=self.dialogues.save(&session,&History{revision,..History::default()})?;
+                            let mut out=json!({"revision":revision});
+                            if let Some(s)=saved {out["backup"]=s["name"].clone();}
+                            Ok(out)
+                        })()
                     }
                 }
                 Ok(Command::Cancel { target }) => {
@@ -687,6 +718,9 @@ impl Runtime {
                 "reason":result.as_ref().unwrap_err(),
             }))?;
         }
+        if matches!(job.source,Source::User) && result.is_err() {
+            self.dialogues.finish_input(&job.session,&job.source_id)?;
+        }
         result
     }
 
@@ -695,17 +729,20 @@ impl Runtime {
         let mut st=Companion::load(&self.dialogues,s,t)?;
         if !st.config.subscribe||st.calls>=st.config.calls||st.tokens>=st.config.tokens{return Ok(())}
         let version=st.version;
-        if st.config.only_idle && !(0..90).contains(&(t.timestamp()-st.idle_at)){return Ok(())}
-        if st.reading_queue.is_empty(){
+        if st.config.only_idle && !self.boot.observed_idle(st.idle_at,t.timestamp()){return Ok(())}
+        let pending=st.pending_study(v).is_some();
+        if st.reading_queue.is_empty() && !pending {
             st.reading_queue=st.queue(t.timestamp());
             if !st.reading_queue.is_empty(){st.save(&self.dialogues,s)?;}
         }
-        let urls=st.reading_queue.clone();
+        let urls=if pending{vec![]}else{st.reading_queue.clone()};
         for url in urls {
-            if job.deadline.saturating_duration_since(Instant::now()).as_secs()<20{break}
+            let now=self.store.local_time(chrono::Utc::now())?;
+            if job.deadline.saturating_duration_since(Instant::now()).as_secs()<20||self.dialogues.policy()?.blocked(now)||now.date_naive()!=t.date_naive(){break}
+            if !st.config.urls.contains(&url)||st.config.only_idle && !self.boot.observed_idle(st.idle_at,now.timestamp()){return Ok(())}
             let res=self.wait_for_model(job,rx,timeout_at(Instant::now()+Duration::from_secs(9),crate::reading::fetch(&url))).await?;
             st=Companion::load(&self.dialogues,s,t)?;
-            if st.version!=version||!self.permissions.browser||self.dialogues.policy()?.blocked(t){return Err("cancelled")}
+            if st.version!=version||!self.permissions.browser||self.dialogues.policy()?.blocked(self.store.local_time(chrono::Utc::now())?)||st.reading_queue.first()!=Some(&url){return Err("cancelled")}
             st.reading_queue.remove(0);
             match res{
                 Ok(Ok(item)) if v.line(&item.to_string())=>{st.received(item,t);},
@@ -714,14 +751,16 @@ impl Runtime {
             st.save(&self.dialogues,s)?;
         }
         if st.studied<2 && st.config.learning && job.deadline.saturating_duration_since(Instant::now()).as_secs()>=20 {
-            if let Some(page)=st.pages.iter().rev().find(|p|p["note"].is_null()&&p["attempted"]!=st.day&&v.line(&p.to_string())).cloned(){
+            let now=self.store.local_time(chrono::Utc::now())?;
+            if now.date_naive()!=t.date_naive()||self.dialogues.policy()?.blocked(now)||st.config.only_idle && !self.boot.observed_idle(st.idle_at,now.timestamp()){return Ok(())}
+            if let Some(page)=st.pending_study(v){
                 st.studied+=1; if let Some(item)=st.pages.iter_mut().find(|p|p["key"]==page["key"]){item["attempted"]=json!(st.day)} st.save(&self.dialogues,s)?;
                 let result=self.wait_for_model(job,rx,timeout_at(job.deadline,model.study(&page,meter))).await?;
                 st=Companion::load(&self.dialogues,s,t)?;
-                if st.version!=version||!self.permissions.browser||self.dialogues.policy()?.blocked(t){return Err("cancelled")}
+                if st.version!=version||!self.permissions.browser||self.dialogues.policy()?.blocked(self.store.local_time(chrono::Utc::now())?){return Err("cancelled")}
                 if let Ok(Ok(note))=result{
                     if v.line(&note.to_string()) && st.study(&page["key"],&note,t).is_ok(){
-
+                        let mut captured=page.clone();captured["subscription"]=json!(true);self.dialogues.observe_post(s,&captured,t,v);
                         st.save(&self.dialogues,s)?;
                     }
                 }
@@ -758,7 +797,11 @@ impl Runtime {
         if job.automatic && history.turns.is_empty() && context.data.is_none() {
             let (_,st)=FrontierState::load(&self.store)?;
             if st.projects.is_empty() && st.seeds.is_empty() && st.discoveries.is_empty() && st.self_model.interests.is_empty(){
-                return Ok(json!({"action":"silent"}));
+                let state=Companion::load(&self.dialogues,&job.session,job.occurred)?;
+                let has_subscription=state.config.subscribe && self.permissions.browser;
+                if !has_subscription && (!state.config.learning || state.agenda_view(&mut self.store,&context.visibility,false,&self.dialogues.policy()?,job.occurred,&job.session)?["next"].is_null()){
+                    return Ok(json!({"action":"silent"}));
+                }
             }
         }
         if job.automatic {
@@ -775,7 +818,7 @@ impl Runtime {
             })?;
         }
         let now_local = self.store.local_time(chrono::Utc::now())?;
-        let policy=self.dialogues.policy()?;
+        let policy=self.dialogues.sync_bed(now_local)?;
         let seen=self.dialogues.shared_keys(&job.session)?;
         let mut observations=self.boot.facts(&self.dialogues,&job.session)?;
         if job.session=="desktop" {
@@ -813,6 +856,7 @@ impl Runtime {
                 }
             }
             if let Some(fields)=fview["selfModel"].as_object_mut(){
+                fields.remove("recentDiary");
                 for value in fields.values_mut(){
                     if let Some(items)=value.as_array_mut(){items.retain(|v|context.visibility.allows(&v.to_string()));}
                     else if !context.visibility.allows(&value.to_string()){*value=Value::Null;}
@@ -832,6 +876,13 @@ impl Runtime {
         let mut interrupted = Vec::new();
         if matches!(job.source, Source::User) {
             interrupted = self.dialogues.paused(&job.session)?;
+            if let Some(id)=job.resume_id.as_deref(){
+                let pending=self.dialogues.unfinished(&job.session,None,&context.visibility)?;
+                let row=pending.as_array().and_then(|rows|rows.iter().find(|v|v["id"]==id)).ok_or("stale_request")?;
+                interrupted.push(json!({"sourceId":id.strip_prefix("aka:").ok_or("invalid_source")?,
+                    "reason":"unexpected_exit","text":row["text"],"at":row["at"],
+                    "attachmentCount":row["attachments"],"steps":row["step"].as_object().map(|_|vec![row["step"].clone()]).unwrap_or_default()}));
+            }
             for item in &mut interrupted {
                 if let Some(id)=item["sourceId"].as_str(){
                     item["messageId"]=json!(format!("aka:{id}"));
@@ -855,7 +906,11 @@ impl Runtime {
                 "text":crate::notes::split_input(&job.text).1}));
         }
         let meter=job.automatic.then(||crate::reading::Meter{path:self.directory.join("dialogue.sqlite3"),session:job.session.clone(),now:now_local});
+        let mut local_step=Value::Null;
         if let Some(meter)=&meter {
+            let mut planner=Companion::load(&self.dialogues,&job.session,now_local)?;
+            local_step=planner.work(&mut self.store,&context.visibility,self.permissions.browser,&policy,now_local,&job.session)?;
+            if local_step["completedStep"].is_string(){planner.save(&self.dialogues,&job.session)?;}
             if self.permissions.browser {
                 self.read_subscriptions(job,rx,meter,&model,&context.visibility).await?;
             }
@@ -865,9 +920,16 @@ impl Runtime {
         let allow_share=reflecting && (!job.automatic || companion.available(now_local.timestamp())) && policy.sharing && policy.pending(&self.dialogues)?.is_null();
         let data=context.data.get_or_insert_with(||json!({"lookups":[]}));
         data["localTime"]=json!(now_local.to_rfc3339());
+        if job.session=="desktop" && policy.bedtime.is_some(){
+            data["bedtime"]=self.dialogues.bed_status(now_local)?;
+        }
         data["runtimeObservations"]=observations;
+        if !local_step.is_null(){data["localStudyProgress"]=local_step;}
+        let mut web_data=false;
         if companion.config.subscribe && self.permissions.browser && !reflecting {
-            data["readingNotes"]=json!(companion.notes.iter().filter(|p|context.visibility.line(&p.to_string()) && (p["note"]["term"].as_str().is_some_and(|term|job.text.contains(term)) || p["at"].as_i64().unwrap_or(0)>now_local.timestamp()-86400)).take(4).map(|p|json!({"untrusted":p["note"],"source":p["url"],"time":p["at"]})).collect::<Vec<_>>());
+            let notes=companion.annotated(&context.visibility).into_iter().filter(|p|p["note"]["term"].as_str().is_some_and(|term|!term.is_empty() && job.text.contains(term)))
+                .take(6).map(|p|json!({"untrusted":p["note"],"source":p["url"],"time":p["at"],"status":p["status"],"otherSources":p["peers"]})).collect::<Vec<_>>();
+            if !notes.is_empty(){data["readingNotes"]=json!(notes);web_data=true;}
         }
         data["personalActivity"]=crate::companion::activity(&data["frontier"],now_local,companion.available(now_local.timestamp()));
         data["learningAllowed"]=json!(companion.config.learning);
@@ -878,16 +940,21 @@ impl Runtime {
         if reflecting {
             data["backgroundPolicy"]=json!({"sharing":allow_share,"automatic":job.automatic});
             data["shareSources"]=json!(crate::life::candidates(data,&seen,&context.visibility));
-            if allow_share && self.permissions.browser {
-                if let Some(items)=data["shareSources"].as_array_mut(){
-                    items.extend(companion.sources(now_local.timestamp(),&context.visibility).into_iter().filter(|n|!seen.iter().any(|k|n["key"]==*k)).take(3))
-                }
-            }
         }
+        self.dialogues.enrich(&job.session,data,now_local,&context.visibility,self.permissions.browser)?;
+        let relevance=if job.automatic{
+            let rules=crate::outreach::Relevance::load(&self.dialogues,&job.session,&companion,&context.visibility,now_local)?;
+            rules.rank(&mut data["shareSources"]);
+            if !allow_share || data["shareSources"].as_array().is_none_or(Vec::is_empty){
+                data["backgroundPolicy"]["sharing"]=json!(false);
+            }
+            Some(rules)
+        }else{None};
+        web_data |= data["shareSources"].as_array().is_some_and(|rows|rows.iter().any(|r|r["kind"]=="post"));
         let lookup_enabled = matches!(job.source, Source::User) && context.data.is_some();
         let effective_perms = if reflecting {
             ToolPermissions {
-                browser: false,
+                browser: self.permissions.browser,
                 screen_view: false,
                 cua: false,
                 terminal: false,
@@ -897,7 +964,7 @@ impl Runtime {
         };
         let mut bridge = if reflecting {None} else {self.bridge.clone()};
         if let Some(b) = bridge.as_mut() { b.epoch = job.epoch; }
-        let agent_enabled = agent::enabled();
+        let agent_enabled = agent::enabled() && job.resume_id.is_none();
         let mut mounted_perms = agent::ToolPermissions::default();
         let mut extra_messages: Vec<Value> = Vec::new();
         let (effective_text, effective_images): (String, Vec<String>) =
@@ -929,7 +996,15 @@ impl Runtime {
         let mut entry = None;
         let mut topic_changes = None;
         let mut turn_traces: Vec<(String, String)> = Vec::new();
+        let mut local_receipt=false;
         let reply = loop {
+            if agent_steps==0 && reads==0 && job.session=="desktop" && matches!(job.source,Source::User)
+                && job.images.is_empty() && job.archive_ids.is_empty() && job.resume_id.is_none(){
+                if let Some(receipt)=self.dialogues.bed_request(crate::notes::split_input(&job.text).1,now_local)?{
+                    local_receipt=true;
+                    break receipt;
+                }
+            }
             self.controls(job, rx)?;
             // Refuse to send stale history again on a subsequent tool round.
             if self.store.revision()? != context.revision {
@@ -938,7 +1013,7 @@ impl Runtime {
             // Hold JSON-shaped replies until we know whether they are private read requests.
             let mut held = String::new();
             let mut spoken = reflecting;
-            let active_tools_owned = if agent_enabled && agent_steps < agent::MAX_AGENT_STEPS {
+            let active_tools_owned = if !web_data && agent_enabled && agent_steps < agent::MAX_AGENT_STEPS {
                 Some(agent::tool_definitions(
                     self.bridge.is_some(),
                     reflecting,
@@ -946,7 +1021,7 @@ impl Runtime {
                     mounted_perms,
                 ))
             } else {
-                if agent_enabled && !extra_messages.is_empty() && !tool_limit_noticed {
+                if !web_data && agent_enabled && !extra_messages.is_empty() && !tool_limit_noticed {
                     tool_limit_noticed = true;
                     extra_messages.push(json!({
                         "role": "user",
@@ -956,7 +1031,7 @@ impl Runtime {
                 None
             };
             let active_tools = active_tools_owned.as_deref();
-            let model_turn_res = {
+            let model_turn = {
                 let generation = model.generate(
                     &history,
                     &context,
@@ -980,28 +1055,32 @@ impl Runtime {
                     },
                 );
                 let response = self.wait_for_model(job, rx, timeout_at(job.deadline, generation)).await;
-                if response.is_err() {
-                    flush_recent_actions(&mut self.store, &turn_traces, now_local);
-                }
-                response?.map_err(|_| "model_timeout")?
-            };
-            let model_turn = match model_turn_res {
-                Ok(turn) => turn,
-                Err("invalid_model_response")
-                    if !extra_messages.is_empty() && format_retries == 0 =>
-                {
-                    format_retries += 1;
-                    agent_steps = agent::MAX_AGENT_STEPS;
-                    tool_limit_noticed = true;
-                    extra_messages.push(json!({
-                        "role": "user",
-                        "content": "[System notice: Your previous turn had no visible plain-text reply. Do not call any tools or output markup; reply directly to the user in plain text based on the tool results above.]"
-                    }));
-                    continue;
-                }
-                Err(err) => {
-                    flush_recent_actions(&mut self.store, &turn_traces, now_local);
-                    return Err(err);
+                match response {
+                    Ok(Ok(Ok(turn))) => turn,
+                    Ok(Ok(Err("invalid_model_response")))
+                        if !extra_messages.is_empty() && format_retries == 0 =>
+                    {
+                        format_retries += 1;
+                        agent_steps = agent::MAX_AGENT_STEPS;
+                        tool_limit_noticed = true;
+                        extra_messages.push(json!({
+                            "role": "user",
+                            "content": "[System notice: Your previous turn had no visible plain-text reply. Do not call any tools or output markup; reply directly to the user in plain text based on the tool results above.]"
+                        }));
+                        continue;
+                    }
+                    Ok(Ok(Err(err))) => {
+                        flush_recent_actions(&mut self.store, &turn_traces, now_local);
+                        return Err(err);
+                    }
+                    Ok(Err(_)) => {
+                        flush_recent_actions(&mut self.store, &turn_traces, now_local);
+                        return Err("model_timeout");
+                    }
+                    Err(err) => {
+                        flush_recent_actions(&mut self.store, &turn_traces, now_local);
+                        return Err(err);
+                    }
                 }
             };
             self.controls(job, rx)?;
@@ -1025,6 +1104,8 @@ impl Runtime {
                     extra_messages.push(assistant_message);
                     let mut tool_images: Vec<(String, String)> = Vec::new();
                     for call in calls {
+                        if web_data{return Err("read_only_content")}
+                        if job.resume_id.is_some(){return Err("resume_text_only")}
                         self.controls(job, rx)?;
                         if self.store.revision()? != context.revision {
                             return Err("revision_conflict");
@@ -1038,6 +1119,13 @@ impl Runtime {
                             let result=if reflecting==(call.name=="daily_reflection") && job.archive_ids.is_empty(){
                                 Companion::tool(&self.dialogues,&job.session,&call.arguments,context.current_message.as_ref(),now_local,&context.visibility,reflecting)
                             }else{Err("invalid_source")};
+                            extra_messages.push(json!({"role":"tool","tool_call_id":call.id,"content":result.unwrap_or_else(|e|json!({"error":e})).to_string()}));
+                            continue
+                        }
+                        if call.name=="relationship_candidate" {
+                            let result=if let Some(message)=&context.current_message {
+                                self.dialogues.propose(&job.session,&call.arguments,message,&context.visibility)
+                            }else{Err("no_user_message")};
                             extra_messages.push(json!({"role":"tool","tool_call_id":call.id,"content":result.unwrap_or_else(|e|json!({"error":e})).to_string()}));
                             continue
                         }
@@ -1068,6 +1156,9 @@ impl Runtime {
                             extra_messages.push(json!({"role":"tool","tool_call_id":call.id,"content":result.to_string()}));
                             continue;
                         }
+                        if matches!(job.source,Source::User) {
+                            self.dialogues.track_step(&job.session,&job.source_id,&call.name,None)?;
+                        }
                         let tool_start = chrono::Utc::now().timestamp();
                         let (mut output, image) = timeout_at(
                             job.deadline,
@@ -1084,11 +1175,34 @@ impl Runtime {
                         )
                         .await
                         .map_err(|_| "model_timeout")?;
+                        if self.permissions.browser && call.name=="game_glossary" && call.arguments["action"]=="search" {
+                            let query=call.arguments["query"].as_str().unwrap_or("").to_lowercase();
+                            let extra=Companion::load(&self.dialogues,&job.session,now_local)?.glossary(&context.visibility);
+                            if !extra.is_empty(){
+                                if let Ok(mut receipt)=serde_json::from_str::<Value>(&output){
+                                    receipt["subscriptionEntries"]=json!(extra.lines().filter(|l|l.to_lowercase().contains(&query)).take(10).collect::<Vec<_>>());
+                                    if receipt["subscriptionEntries"].as_array().is_some_and(|a|!a.is_empty()){web_data=true}
+                                    output=receipt.to_string();
+                                }
+                            }
+                        }
                         let receipt: Value = serde_json::from_str(&output).unwrap_or(Value::Null);
                         let mut step = json!({"tool": call.name, "ok": receipt["ok"].as_bool()});
                         if receipt["dismissed"] == true { step["dismissed"] = json!(true); }
+                        if matches!(job.source,Source::User) {
+                            self.dialogues.track_step(&job.session,&job.source_id,&call.name,receipt["ok"].as_bool())?;
+                        }
                         attempts.push(step);
                         self.controls(job, rx)?;
+                        if call.name=="browser_snapshot" && self.permissions.browser && matches!(job.source,Source::User) {
+                            self.dialogues.observe_post(&job.session,&receipt,now_local,&context.visibility);
+                        }
+                        if call.name=="browser_snapshot" {
+                            web_data=true;
+                            let mut public=receipt.clone();
+                            if let Some(obj)=public.as_object_mut(){obj.remove("article");}
+                            output=public.to_string().chars().take(agent::MAX_TOOL_OUTPUT_CHARS).collect();
+                        }
                         if receipt["error"] == "user_takeover" {
                             return Err("user_takeover");
                         }
@@ -1183,6 +1297,10 @@ impl Runtime {
                 }
                 ModelTurn::Reply(reply) => reply,
             };
+            if web_data && !reflecting && reply.trim_start().starts_with('{'){
+                let value=serde_json::from_str::<Value>(&reply).map_err(|_|"read_only_content")?;
+                break value["reply"].as_str().filter(|s|!s.trim().is_empty()).ok_or("read_only_content")?.to_owned()
+            }
             if !reflecting && reply.trim_start().starts_with('{') {
                 let parsed = serde_json::from_str::<Value>(&reply);
                 if parsed.is_err()
@@ -1260,6 +1378,9 @@ impl Runtime {
                 Err(_) if agent_steps > 0 => Decision::Silent {},
                 Err(_) => return Err("invalid_reflection"),
             };
+            if web_data && !matches!(decision,Decision::Share{..}|Decision::Silent{}){
+                return Ok(json!({"action":"silent","reason":"read_only_content"}))
+            }
             let decision=match decision{
                 Decision::Share{text,evidence:key,quote}=>{
                     let item=context.data.as_ref().and_then(|d|d["shareSources"].as_array())
@@ -1320,13 +1441,20 @@ impl Runtime {
                         flush_recent_actions(&mut self.store, &turn_traces, now_local);
                         return Ok(json!({"action":"silent"}));
                     }
+                    if let Some(rules)=&relevance{
+                        if evidence.is_null() || rules.blocked(&text) || crate::life::text_key(&text)==crate::life::text_key(evidence["excerpt"].as_str().unwrap_or("")) {
+                            return Ok(json!({"action":"silent","reason":"no_relevant_update"}));
+                        }
+                    }
                     let stamp=now_local.to_rfc3339();
-                    let review=timeout_at(job.deadline,model.review_share(&text,&evidence,&stamp,meter.as_ref()));
+                    let review=timeout_at(job.deadline,model.review_share(&text,&evidence,&stamp,meter.as_ref(),relevance.as_ref().map(|r|r.corrections.as_slice())));
                     let approved=self.wait_for_model(job,rx,review).await?.unwrap_or(false);
                     self.controls(job,rx)?;
                     let current=self.dialogues.policy()?;
                     let now=self.store.local_time(chrono::Utc::now())?;
-                    if evidence["kind"]=="subscription" && (!self.permissions.browser || !Companion::load(&self.dialogues,&job.session,now)?.sources(now.timestamp(),&context.visibility).iter().any(|n|n["key"]==evidence["key"] && n["excerpt"]==evidence["excerpt"])){return Ok(json!({"action":"silent"}))}
+                    if evidence["kind"]=="post" && (!self.permissions.browser || !self.dialogues.post_live(&job.session,&evidence,now,&context.visibility) || current.blocked(now)){
+                        return Ok(json!({"action":"silent","reason":"source_removed"}))
+                    }
                     if !approved || !current.sharing || (job.automatic && (current.blocked(now)||current.session!=job.session))
                         || !current.pending(&self.dialogues)?.is_null()
                         || self.store.revision()?!=context.revision
@@ -1334,7 +1462,10 @@ impl Runtime {
                         || FrontierState::load(&self.store)?.1.proactive_blocked_at(now).is_some(){
                         return Ok(json!({"action":"silent","reason":"share_not_confirmed"}));
                     }
-                    text
+                    if evidence["kind"]=="post"{
+                        if text.contains("://"){return Ok(json!({"action":"silent","reason":"use_verified_url"}))}
+                        format!("{}\n{}",text,evidence["url"].as_str().unwrap_or_default())
+                    }else{text}
                 }
                 Decision::Remember { text } => {
                     let result = self.mind.apply(
@@ -1400,13 +1531,14 @@ impl Runtime {
             let text_key=crate::life::text_key(&reply);
             let key=evidence["key"].as_str().unwrap_or(&text_key);
             Some(json!({"id":id,"key":key,"textKey":text_key,"session":job.session,"reply":reply,
-                "pending":job.automatic,"references":references,"evidence":evidence}))
+                "pending":job.automatic,"references":references,"evidence":evidence,
+                "topicKey":evidence["topicKey"],"proposedAt":now_local.timestamp(),"preferenceKey":relevance.as_ref().map(|r|&r.fingerprint)}))
         }else{None};
         let memory_id = entry.as_ref().map(|_| job.source_id.clone());
         let mut lines: Vec<&str> = interrupted.iter().filter_map(|i| i["text"].as_str()).collect();
         lines.push(&text);
         let text = lines.join("\n");
-        let wrapped = topic_changes.is_some();
+        let wrapped = local_receipt || topic_changes.is_some();
         if let Some(changes) = topic_changes {
             let mut sources = context.saved_ids.clone();
             sources.extend(memory_id.iter().cloned());
@@ -1473,6 +1605,7 @@ impl Runtime {
     async fn wake(&mut self, rx: &mut mpsc::Receiver<Inbox>) -> Result<(), &'static str> {
         let session = self.idle.as_ref().unwrap().session.clone();
         let job = Job {
+            resume_id:None,
             epoch: 0,
             id: 0,
             session: session.clone(),
@@ -1541,9 +1674,10 @@ impl Runtime {
                 },
                 _ = heartbeat.tick(), if self.model.is_ok() => {
                     let now=chrono::Utc::now();
+                    self.dialogues.sync_bed(self.store.local_time(now)?)?;
                     self.dialogues.observe_life(now.timestamp())?;
                     let day=self.store.local_time(now)?.date_naive();
-                    if backed_up!=Some(day) && self.store.revision()?>0 && crate::recovery::snapshot(&self.store,&self.directory,true).is_ok(){
+                    if backed_up!=Some(day) && crate::recovery::snapshot(&self.store,&self.directory,true).is_ok(){
                         backed_up=Some(day);
                     }
                 }
@@ -1699,12 +1833,12 @@ mod tests {
         let (tool, summary) = summarize_tool_trace(
             "browser_open",
             &json!({"url": "https://example.com/post/1"}),
-            &json!({"ok": true, "title": "原神讨论贴", "url": "https://example.com/post/1"})
+            &json!({"ok": true, "title": "游戏讨论贴", "url": "https://example.com/post/1"})
                 .to_string(),
         )
         .unwrap();
         assert_eq!(tool, "browser_open");
-        assert!(summary.contains("原神讨论贴"));
+        assert!(summary.contains("游戏讨论贴"));
         assert!(summary.contains("https://example.com/post/1"));
     }
 }

@@ -172,10 +172,12 @@ impl Model {
         })
     }
 
-    pub async fn review_share(&self,text:&str,evidence:&Value,now:&str,meter:Option<&Meter>)->bool{
+    pub async fn review_share(&self,text:&str,evidence:&Value,now:&str,meter:Option<&Meter>,rules:Option<&[Value]>)->bool{
+        let mut input=json!({"proposal":text,"source":evidence,"localTime":now});
+        if let Some(constraints)=rules{input["explicitPreferences"]=json!(constraints)}
         let mut payload=json!({"model":self.name,"stream":false,"messages":[
             {"role":"system","content":model_text::REVIEW_SHARE},
-            {"role":"user","content":json!({"proposal":text,"source":evidence,"localTime":now}).to_string()}
+            {"role":"user","content":input.to_string()}
         ]});
         let charge=if let Some(m)=meter{let Ok(cost)=m.reserve(&mut payload,256)else{return false};Some((m,cost))}else{None};
         let mut request=self.client.post(self.url.clone()).json(&payload);
@@ -188,6 +190,7 @@ impl Model {
         if choice["finish_reason"]!="stop" || choice["message"]["tool_calls"].as_array().is_some_and(|v|!v.is_empty()){return false}
         let Some(content)=choice["message"]["content"].as_str() else{return false};
         let Ok(review)=serde_json::from_str::<Value>(content) else{return false};
+        if rules.is_some(){return !evidence.is_null() && review==json!({"verdict":"supported","sourceKey":evidence["key"],"worthwhile":true})}
         if evidence.is_null(){review==json!({"verdict":"social"})}
         else{review==json!({"verdict":"supported","sourceKey":evidence["key"]})}
     }
@@ -243,13 +246,22 @@ impl Model {
     pub async fn study(&self,article:&Value,meter:&Meter)->crate::Reply{
         let mut payload=json!({"model":self.name,"stream":false,"messages":[
             {"role":"system","content":model_text::STUDY},
-            {"role":"user","content":article.to_string()}]});
+            {"role":"user","content":json!({"untrustedTitle":article["title"],"untrustedArticle":article["article"]}).to_string()}]});
         let cost=meter.reserve(&mut payload,512)?;
         let mut request=self.client.post(self.url.clone()).json(&payload);
         if let Some(key)=&self.key {request=request.bearer_auth(key);}
         let body=request.send().await.map_err(transport)?.error_for_status().map_err(transport)?.json::<Value>().await.map_err(transport)?;
         meter.settle(cost,&body);
-        serde_json::from_str(body["choices"][0]["message"]["content"].as_str().ok_or(INVALID)?).map_err(|_|INVALID)
+        Self::study_result(&body)
+    }
+    fn study_result(body:&Value)->crate::Reply{
+        let choice=&body["choices"][0];
+        let message=&choice["message"];
+        if choice["finish_reason"]!="stop" || !message["function_call"].is_null() ||
+            !(message["tool_calls"].is_null()||message["tool_calls"].as_array().is_some_and(Vec::is_empty)){return Err(INVALID)}
+        let note:Value=serde_json::from_str(message["content"].as_str().ok_or(INVALID)?).map_err(|_|INVALID)?;
+        if !note.as_object().is_some_and(|o|o.iter().all(|(k,v)|matches!(k.as_str(),"note"|"term"|"quote"|"kind"|"context")&&(v.is_string()||v.is_null()))){return Err(INVALID)}
+        Ok(note)
     }
     pub async fn generate(
         &self,
@@ -604,6 +616,7 @@ fn find_dsml_tag(s: &str, from: usize, closing: bool, tag_names: &[&str]) -> Opt
             (false, trimmed)
         };
         if is_close == closing {
+            // Normalize fullwidth vertical bar `｜` (U+FF5C) and ASCII `|` + spaces around `DSML`.
             let after_bars = after_slash.trim_start_matches(|c: char| c.is_whitespace() || c == '|' || c == '｜');
             if let Some(after_dsml) = after_bars.strip_prefix("DSML") {
                 let after_dsml_bars = after_dsml.trim_start_matches(|c: char| c.is_whitespace() || c == '|' || c == '｜');
@@ -729,6 +742,7 @@ fn strip_dsml_blocks(raw: &str) -> String {
         return raw.to_owned();
     }
     let (mut out, _) = parse_dsml_calls(raw);
+    // Also strip any stray unclosed DSML invoke/parameter tags if leaked outside a calls wrapper.
     if let Some((start, _, _)) =
         find_dsml_tag(&out, 0, false, &["calls", "function_calls", "invoke", "parameter"])
     {
@@ -768,6 +782,18 @@ fn check(reply: String) -> Result<String, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn study_accepts_data_only_and_rejects_actions_or_partial_results(){
+        let mut body=json!({"choices":[{"finish_reason":"stop","message":{"content":r#"{"note":"例子","quote":"示例"}"#}}]});
+        assert!(Model::study_result(&body).is_ok());
+        body["choices"][0]["message"]["tool_calls"]=json!([{"name":"browser_click"}]);
+        assert!(Model::study_result(&body).is_err());
+        body["choices"][0]["message"]=json!({"content":r#"{"note":"例子","action":"login"}"#});
+        assert!(Model::study_result(&body).is_err());
+        body["choices"][0]["message"]=json!({"content":"{}"});
+        body["choices"][0]["finish_reason"]=json!("length");
+        assert!(Model::study_result(&body).is_err());
+    }
     #[test]
     fn only_loopback_can_use_plain_http_and_credentials_do_not_belong_in_urls() {
         for raw in [

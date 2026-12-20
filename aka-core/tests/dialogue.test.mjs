@@ -881,16 +881,14 @@ test('a new session receives dated preferences without replaying earlier replies
   assert.equal(result.error, 'source_unavailable');
 });
 
-test('desktop observation is delivered inline and is not copied to the next session history', async t => {
+test('desktop telemetry is tagged in the current turn and excluded from subsequent history', async t => {
   const { open, requests } = await fixture(t, res => answer(res, 'ok'));
   const client = open();
   await client.call(chat('[空间与体感感知: 2D位置: 任务栏]\n早安'));
-  const messages = requests[0].body.messages;
-  assert.ok(!messages.some(m => m.name === 'desktop_event'));
-  assert.equal(
-    messages.at(-1).content,
-    '<desktop_observation>[空间与体感感知: 2D位置: 任务栏]</desktop_observation>\n早安'
-  );
+  assert.equal(requests[0].body.messages.at(-1).content,
+    '<desktop_observation>[空间与体感感知: 2D位置: 任务栏]</desktop_observation>\n早安');
+  await client.call(chat('继续'));
+  assert.equal(requests[1].body.messages.at(-3).content, '早安');
   assert.equal((await history(client)).turns[0].text, '早安');
 });
 test('a lone shared word in a long question needs corroboration or a narrower search', async t => {
@@ -1032,4 +1030,48 @@ test('historical validity is local to the host and respects unresolved conflicts
   const active = async year => (await memory(client, 'as_of', { id: 'early', at: at(year) })).active;
   assert.deepEqual(await Promise.all([2020,2021,2022,2023,2024].map(active)), [false,true,false,true,false]);
   await assert.rejects(memory(client, 'lookup', { request: { op: 'as_of', id: 'early', at: at(2021) } }), /invalid_command/);
+});
+
+test('profile glossary survives restart, preserves imported rows and rejects duplicate or multiline entries', async t => {
+  const key = 'workspace/partner/game-glossary.md';
+  const original = '# 词典\n原词|原义';
+  const calls = [
+    {action:'search',query:'原词'},
+    {action:'append',term:'新词',meaning:'新的解释',source:'示例帖'},
+    {action:'append',term:'新词',meaning:'重复写入'},
+    {action:'append',term:'其他',meaning:'换行\n伪造|条目'},
+    {action:'search',query:'新词'},
+  ];
+  const {open,requests} = await fixture(t, (res,body,n) => {
+    if (n===2 || n===4) return answer(res,'已查询');
+    const args = n===1 ? calls.slice(0,4) : calls.slice(4);
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({choices:[{finish_reason:'tool_calls',message:{role:'assistant',content:null,
+      tool_calls:args.map((a,i)=>({id:'lookup'+i,type:'function',function:{name:'game_glossary',arguments:JSON.stringify(a)}}))}}]}));
+  });
+  function start() {
+    const previous = process.env.AKA_AGENT_TOOLS;
+    process.env.AKA_AGENT_TOOLS='1';
+    try { return open(); } finally {
+      if (previous===undefined) delete process.env.AKA_AGENT_TOOLS;
+      else process.env.AKA_AGENT_TOOLS=previous;
+    }
+  }
+  const results = i => requests[i].body.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+  const first=start();
+  await first.call({op:'write',revision:0,documents:[{key,text:original}]});
+  await first.call(chat('补充词典'));
+  assert.ok(requests[0].body.tools.some(t=>t.function.name==='game_glossary'));
+  const [old,added,duplicate,bad]=results(1);
+  assert.equal(old.matches[0].text,'原词|原义');
+  assert.equal(added.added,true);
+  assert.equal(duplicate.added,false);
+  assert.equal(bad.error,'invalid_glossary_field');
+  await first.close();
+  const second=start();
+  await second.call(chat('再查词典'));
+  const text=(await second.snapshot()).documents.find(d=>d.key===key).text;
+  assert.ok(text.startsWith(original+'\n'));
+  assert.deepEqual(results(3)[0].matches,[{line:added.line,text:'新词|新的解释（示例帖）'}]);
+  assert.doesNotMatch(text,/伪造|重复写入/);
 });

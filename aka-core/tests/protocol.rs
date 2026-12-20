@@ -51,6 +51,7 @@ fn raw(dir: &Path, bytes: &[u8]) -> Vec<Value> {
 fn exact_summary_wins_and_repeated_imports_share_one_recall_slot() {
     let dir = tempdir().unwrap();
     let mut client = start(dir.path());
+    assert!(!client.exited());
     let docs: Vec<_> = (0..9)
         .map(|i| {
             let row = json!({

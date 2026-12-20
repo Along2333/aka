@@ -99,6 +99,7 @@
           当前处于离线模式。请先在「模型与连接」中连接服务，即可查看历史对话并直接与桌宠聊天。
         </div>
         <div class="chat-shell" id="chatShell">
+          <section id="unfinished" class="continuity-list" aria-label="待续对话" hidden></section>
           <div class="history-tools">
             <button class="btn btn--tinted" id="historyToggle" aria-expanded="false" aria-controls="historyPanel">查找聊天记录</button>
           </div>
@@ -152,6 +153,20 @@
           </div>
         </div>
 
+        <p class="section-label">阅读与桌面避让</p>
+        <section class="group">
+          <label class="row"><span class="row-main">气泡停留时间</span><select id="readingSpeed" class="select-field">
+            <option value="50">一半</option><option value="100">标准</option><option value="150">1.5 倍</option><option value="200">2 倍</option><option value="300">3 倍</option>
+          </select></label>
+          <label class="row"><span class="row-main">文字显示速度</span><select id="typingSpeed" class="select-field">
+            <option value="50">慢速</option><option value="100">标准</option><option value="150">较快</option><option value="200">快速</option><option value="300">3 倍</option>
+          </select></label>
+          <label class="row"><span class="row-main">桌面避让</span><select id="avoidMode" class="select-field">
+            <option value="off">关闭</option><option value="auto">自动避让</option><option value="lock">锁定位置</option>
+          </select></label>
+          <div class="row"><div class="row-main"><div class="row-title">临时让开</div><div class="row-sub">移动到另一侧，30 秒后返回。手动拖动会取消返回。</div></div><button class="btn btn--tinted" id="yieldNow">让开一下</button></div>
+        </section>
+        <p class="footnote">自动避让在本机判断窗口、光标和可用的输入位置。全屏时暂时隐藏。锁定时仍可手动拖动。</p>
         <p class="section-label">状态控制</p>
         <div class="group">
           <div class="row">
@@ -468,6 +483,43 @@
           当前处于离线模式。请先在「模型与连接」中连接服务，即可管理个人打算与自主思考。
         </div>
         <div id="plansContent">
+          <p class="section-label">生活与陪伴</p>
+          <section class="group daily-card">
+            <div class="row"><div class="row-main"><div class="row-title">作息建议</div><div id="scheduleAdvice" class="row-sub"></div></div><button id="dailyRefresh" class="btn btn--secondary">刷新</button></div>
+            <details><summary>调整作息</summary>
+              <div class="daily-body">
+                <p>过去 28 天内，工作日和周末分别至少需要 3 天相隔 4 小时以上的聊天记录。只估算活跃时段，空白时间不算睡眠。</p>
+                <label>整体提前或推迟（分钟）<input type="number" id="minuteAdjust" min="-120" max="120" step="5" class="text-field"></label>
+                <label><input type="checkbox" id="autoRhythm">按建议自动休息和起床</label>
+                <p>样本不足时不自动入睡。手动休息由你唤醒，手动唤醒后 12 小时内不自动入睡。原有静默时间仍然生效。</p>
+                <div class="history-tools"><button id="applyRhythm" class="btn btn--tinted">保存作息</button><button id="declineRhythm" class="btn btn--secondary">不采用建议</button></div>
+              </div>
+            </details>
+            <details><summary>阅读发现与分享</summary>
+              <div class="daily-body">
+                <label><input id="capturePosts" type="checkbox">保留已授权阅读中的匹配文章</label>
+                <p>只从内置浏览器实际读取的单篇文章中提取标题、链接和短摘录。请仅填写公开站点的完整域名，多个条目用逗号分隔。</p>
+                <label>允许的域名<input id="postHosts" class="text-field" placeholder="例如 news.example.org"></label>
+                <label>感兴趣的关键词<input id="postInterests" class="text-field" placeholder="例如 旅行、摄影"></label>
+                <label>不感兴趣的关键词<input id="postMuted" class="text-field"></label>
+                <p>需开启浏览器权限。分享还需要开启自动思考和主动说话。候选有效期为 72 小时，关闭收集会清除候选。候选可随模型请求发送。</p>
+                <div class="history-tools"><button class="btn btn--tinted" id="saveSources">保存阅读偏好</button></div>
+                <div id="postList" class="continuity-list"></div>
+              </div>
+            </details>
+            <details><summary>称呼、话题、观点与共同习惯</summary>
+              <div class="daily-body">
+                <p>你直接添加的内容立即生效。聊天提议需你确认。除称呼外，至少两天有原话依据才列出。个人观点属于大肥鱼。遗忘后不再建议该条目，原聊天记录保留。</p>
+                <label>类型<select id="relationKind" class="select-field"><option value="nickname">称呼</option><option value="joke">共同玩笑</option><option value="habit">共同习惯</option><option value="shared">共同经历</option><option value="topic">共同话题</option><option value="opinion">个人观点</option></select></label>
+                <label>内容<input id="relationText" class="text-field" maxlength="80"></label>
+                <label id="relationOpinion" hidden>大肥鱼的观点<input id="relationPerspective" class="text-field" maxlength="160"></label>
+                <label>适用场景<input id="relationScene" class="text-field" maxlength="100" placeholder="例如 只在睡前使用"></label>
+                <div><button id="addRelation" class="btn btn--tinted">添加并启用</button></div>
+                <div id="relationList" class="continuity-list"></div>
+              </div>
+            </details>
+            <div id="dailyStatus" class="row-sub" role="status"></div>
+          </section>
           <p class="section-label">作息表</p>
           <section class="group" aria-label="作息表">
             <div class="row routine-toolbar">
@@ -615,6 +667,21 @@
           <p class="section-label">预设种子人格</p>
           <div class="group" id="seedPersonaList"></div>
 
+          <p class="section-label">个人工作区</p>
+          <section class="group" aria-label="个人工作区">
+            <form id="catalogForm" class="history-tools catalog-tools">
+              <input class="text-field" type="search" id="catalogQuery" aria-label="搜索资料" placeholder="输入资料名称、别名、日期或关键词" maxlength="180">
+              <button type="submit" class="btn btn--tinted">查找</button>
+              <button type="button" id="catalogReset" class="btn btn--secondary">全部</button>
+            </form>
+            <div id="catalogRows" class="continuity-list"></div>
+            <div class="history-tools catalog-tools">
+              <span class="row-sub" id="catalogCount" aria-live="polite"></span>
+              <button class="btn btn--secondary" type="button" id="catalogPrev">上一页</button>
+              <button class="btn btn--secondary" type="button" id="catalogNext">下一页</button>
+            </div>
+          </section>
+          <p class="footnote">仅查看当前档案。日记按日期查找，打开时才显示正文。资料仍由原来的记忆、计划和词典功能维护。</p>
           <p class="section-label">人格正文（workspace/CONSTITUTION.md）</p>
           <div class="group">
             <div class="row">
@@ -658,7 +725,7 @@
             <div class="row">
               <div class="row-main">
                 <div class="row-title">本地记忆备份</div>
-                <div class="row-sub" id="backupStatus">运行时每日保存一份明文快照，保存在资料目录的 memory-snapshots 中。聊天库与密钥单独保管。</div>
+                <div class="row-sub" id="backupStatus">每日明文备份 Memory、聊天、成长、作息和闹钟。请一起保管 memory-snapshots 中的同名 .sqlite3 和 .dialogue 文件。完整迁移请在退出后复制整个 local-data。</div>
               </div>
               <div class="row-actions">
                 <button class="btn btn--tinted" id="snapshotBtn">立即备份</button>

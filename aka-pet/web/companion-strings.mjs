@@ -12,7 +12,22 @@ const labels={
  it:'Compagnia e crescita|Aggiorna|Oggi|Ultimi 7 giorni|Su di te|Ricordi condivisi|Interessi e progetti|Note e glossario|Attività|Impostazioni di compagnia|Silenzio per un’ora|Riprendi messaggi|Apprendi preferenze e ricordi dalla chat|Riattiva argomenti sospesi|Iscrizioni web pubbliche|Leggi solo durante le pause|Sessioni al giorno|Pagine per sessione|Modello in background (vuoto per il predefinito)|Richieste al giorno|Token al giorno|Salva|Messaggi al giorno|Adattivo|Calmo|Naturale|Vivace|Modifica|Conferma|Rimuovi|In attesa|Fonte|Nessun dato|Controlla indirizzi, autorizzazioni e connessione|Umore|Energia|Attenzione|Curiosità|Socievolezza|Consegnati|Incluse stime|Aggiornamenti|Lettura|Note|Riflessione|Progressi|Incompleto|Interrotto|Attivo|Un URL HTTPS pubblico per riga, senza parametri. Richiede accesso al browser e riflessione automatica. Durante l’apprendimento gli estratti sono inviati al modello. Disattivando le iscrizioni si cancellano le note.|Rimuovere una preferenza interrompe l’apprendimento del tema e conserva la chat.',
  ru:'Общение и развитие|Обновить|Сегодня|За 7 дней|О вас|Общие воспоминания|Интересы и проекты|Заметки и словарь|Активность|Настройки общения|Тишина на час|Возобновить сообщения|Запоминать предпочтения и события из чата|Снова изучать отключённые темы|Подписки на открытые страницы|Читать только во время простоя|Сеансов в день|Страниц за сеанс|Фоновая модель (пусто для текущей)|Запросов в день|Токенов в день|Сохранить|Сообщений в день|Авто|Тихо|Обычно|Активно|Изменить|Подтвердить|Удалить|Ожидает|Источник|Нет записей|Проверьте адреса, разрешения и подключение|Настроение|Энергия|Внимание|Любопытство|Общительность|Доставлено|Включая оценки|Обновления|Чтение|Заметки|Размышления|Прогресс|Не завершено|Прервано|Включено|Один публичный HTTPS-адрес без параметров на строку. Нужны доступ к браузеру и автоматические размышления. При обучении отрывки отправляются модели. Отключение подписок удаляет заметки.|Удаление предпочтения остановит изучение темы. Чат сохранится.'
 };
+const extras='agenda filter evidence withdraw preferTopics avoidTopics publishers agree conflict uncertain expired corrected'.split(' ');
+const progress={
+ zh:'自主生活进度|搜索原话、场景和主题|核对证据|撤回|优先分享的话题，每行一个|不主动提及的话题，每行一个|原创来源，每行填写一组已授权网址和发布方|独立来源一致|释义有分歧|待核实|已过期|已修正',
+ 'zh-Hant':'自主生活進度|搜尋原話、情境和主題|核對證據|撤回|優先分享的話題，每行一項|不主動提及的話題，每行一項|原創來源，每行一項|獨立來源一致|釋義有分歧|待核實|已過期|已修正',
+ en:'Activity progress|Search quotes, contexts and topics|Review evidence|Withdraw|Preferred topics, one per line|Muted topics, one per line|Original publishers, one per line|Independent sources agree|Conflicting meanings|Unverified|Expired|Corrected',
+ ja:'活動の進捗|引用・場面・話題を検索|根拠を確認|撤回|優先する話題（行ごと）|避ける話題（行ごと）|発行元（行ごと）|独立した情報源が一致|意味に相違あり|未確認|期限切れ|訂正済み',
+ ko:'활동 진행 상황|인용문, 상황, 주제 검색|근거 확인|철회|선호 주제 (한 줄에 하나)|제외 주제 (한 줄에 하나)|원 게시자 (한 줄에 하나)|독립 출처 일치|의미 불일치|미확인|만료|수정됨',
+ fr:'Progression|Rechercher des citations et sujets|Vérifier les sources|Retirer|Sujets préférés par ligne|Sujets exclus par ligne|Éditeurs par ligne|Sources concordantes|Sens divergents|À vérifier|Expiré|Corrigé',
+ de:'Fortschritt|Zitate und Themen suchen|Belege prüfen|Zurückziehen|Bevorzugte Themen pro Zeile|Stumme Themen pro Zeile|Herausgeber pro Zeile|Quellen stimmen überein|Abweichende Bedeutungen|Ungeprüft|Abgelaufen|Korrigiert',
+ 'es-419':'Progreso|Buscar citas y temas|Revisar fuentes|Retirar|Temas preferidos por línea|Temas silenciados por línea|Editores por línea|Fuentes coincidentes|Significados distintos|Sin verificar|Vencido|Corregido',
+ 'pt-BR':'Progresso|Buscar citações e tópicos|Revisar fontes|Retirar|Tópicos preferidos por linha|Tópicos silenciados por linha|Editores por linha|Fontes concordam|Sentidos divergentes|Não verificado|Expirado|Corrigido',
+ it:'Avanzamento|Cerca citazioni e argomenti|Verifica fonti|Ritira|Temi preferiti per riga|Temi esclusi per riga|Editori per riga|Fonti concordi|Significati diversi|Da verificare|Scaduto|Corretto',
+ ru:'Ход работы|Поиск цитат и тем|Проверить источники|Отозвать|Темы по строкам|Исключённые темы по строкам|Издатели по строкам|Источники согласны|Значения расходятся|Не проверено|Истекло|Исправлено',
+};
 export function companionLabels(lang){
  const values=(labels[lang]||labels.en).split('|');
- return Object.fromEntries(fields.map((key,i)=>[key,values[i]]));
+  const more=(progress[lang]||progress.en).split('|');
+ return Object.fromEntries([...fields.map((key,i)=>[key,values[i]]),...extras.map((key,i)=>[key,more[i]])]);
 }

@@ -27,6 +27,12 @@ pub struct Policy {
     pub session: String,
     pub seconds: u64,
     pub(crate) sleeping: bool,
+    #[serde(default)]
+    pub(crate) scheduled_rest:bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) bedtime:Option<crate::bedtime::Bedtime>,
+    #[serde(default)]
+    pub(crate) manual_until:i64,
     quiet: bool,
     quiet_from: String,
     quiet_until: String,
@@ -46,6 +52,7 @@ impl Default for Policy {
             session: "desktop".into(),
             seconds: 0,
             sleeping: false,
+            scheduled_rest:false,manual_until:0,bedtime:None,
             quiet: false,
             quiet_from: "22:00".into(),
             quiet_until: "08:00".into(),
@@ -67,6 +74,10 @@ impl Policy {
                 return Err("invalid_interval");
             }
             self.seconds = seconds;
+            if self.session!=s.session{
+                if self.in_bed(){self.sleeping=false;}
+                self.bedtime=None;
+            }
             self.session = s.session;
         } else if s.session != self.session {
             return Err("wrong_session");
@@ -78,7 +89,10 @@ impl Policy {
             self.daily_budget = n;
         }
         if let Some(b) = s.sleeping {
+            if !b && self.in_bed(){self.bedtime=None;}
             self.sleeping = b;
+            self.scheduled_rest=false;
+            self.manual_until=chrono::Utc::now().timestamp()+12*3600;
         }
         if let Some(sharing) = s.sharing {
             self.sharing = sharing;
@@ -108,6 +122,9 @@ impl Policy {
             } else {
                 time >= self.quiet_from || time < self.quiet_until
             }
+    }
+    pub fn budget_exhausted(&self, now:LocalTime)->bool{
+        self.daily_budget==0 || (self.day==now.date_naive().to_string() && self.used>=self.daily_budget)
     }
     pub fn charge(&mut self, now: LocalTime) -> bool {
         if self.blocked(now) {

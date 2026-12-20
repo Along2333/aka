@@ -1,9 +1,16 @@
 mod agent;
+mod agenda;
+mod outreach;
 mod alarms;
 mod archive;
 mod autonomy;
+mod bedtime;
+mod continuity;
+mod workspace;
+mod daily;
 mod companion;
 mod reading;
+mod sources;
 mod dialogue;
 mod frontier;
 mod growth;
@@ -192,12 +199,20 @@ async fn run() -> Result<(), &'static str> {
     fs::create_dir_all(&dir).map_err(|_| "data_directory_unavailable")?;
     let mut runtime = Runtime::open(&dir, Output { terminal })?;
     let (tx, rx) = mpsc::channel(2);
+    let (closed,disconnected)=tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         if input(tx.clone(), terminal).is_err() {
             let _ = tx.blocking_send(Err("input_error"));
         }
+        let _=closed.send(());
     });
-    runtime.serve(rx).await
+    if !terminal && env::var_os("AKA_MANAGED_HOST").is_some(){
+        tokio::select!{
+            biased;
+            _=disconnected=>Ok(()),
+            result=runtime.serve(rx)=>result,
+        }
+    }else{runtime.serve(rx).await}
 }
 
 #[tokio::main(flavor = "current_thread")]

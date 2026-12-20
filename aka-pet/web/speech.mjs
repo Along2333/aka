@@ -148,14 +148,14 @@ export function sanitizeSpeech(rawText) {
  * Each beat carries `{ text, mood, move? }`, preserving per-paragraph `[mood]`
  * and `[move:...]` cues while auto-splitting long paragraphs into bite-sized bubbles.
  */
-export function speechBeats(rawText, { maxChars = DEFAULT_MAX_CHARS } = {}) {
+export function speechBeats(rawText, { maxChars = DEFAULT_MAX_CHARS, initialMood = 'calm' } = {}) {
   if (typeof rawText !== 'string') return [];
   const normalized = sanitizeSpeech(rawText).replace(/\r\n?/g, '\n').trim();
   if (!normalized) return [];
 
   const paragraphs = normalized.split(/\n+/).map(p => p.trim()).filter(Boolean);
   const beats = [];
-  let lastMood = 'calm';
+  let lastMood = initialMood;
 
   for (const para of paragraphs) {
     const parsed = presentation(para, lastMood);
@@ -183,4 +183,8 @@ export function beatHoldMs(text, isLast) {
   const len = String(text ?? '').length;
   if (isLast) return Math.max(4500, Math.min(12000, 2600 + len * 95));
   return Math.max(1500, Math.min(4800, 1000 + len * 55));
+}
+
+export function speechText(raw){
+  return sanitizeSpeech(raw).split(/\r?\n/).map(p=>presentation(p.trim()).text).join('\n').trim();
 }

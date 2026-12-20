@@ -204,6 +204,13 @@ const SNAPSHOT_JS: &str = r#"(function(){
       ok: true,
       url: location.href,
       title: document.title || '',
+      article: (() => {
+        const posts = document.querySelectorAll('article,[role="article"]');
+        if (posts.length !== 1 || posts[0].closest('[contenteditable="true"]')) return '';
+        const excerpts = [...posts[0].querySelectorAll('p')].filter(p => p.getClientRects().length &&
+          !p.closest('form,aside,nav,[contenteditable="true"],[hidden],[aria-hidden="true"]'));
+        return excerpts.slice(0,6).map(p => clean(p.innerText)).join(' ').slice(0,300);
+      })(),
       readyState: document.readyState,
       scrollY: Math.round(window.scrollY || 0),
       scrollHeight: Math.round((document.documentElement && document.documentElement.scrollHeight) || 0),

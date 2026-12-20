@@ -6,13 +6,30 @@
 
 Upgrading replaces the built-in figure with Dafeiyu. Imported figures and saved personas stay in place. To switch an existing profile, choose Dafeiyu under **Persona & Data**.
 
+## Bedtime and automatic paging
+
+With Core connected, send `/sleep 23:30 08:00` in desktop chat. Check the local dates and times in the confirmation. Each profile holds one interval. A new booking replaces the previous one. Use `/sleep` to check it or `/sleep cancel` to cancel or wake early.
+
+Reopening Aka during the interval restores sleep. Expired intervals are skipped. A booking does not launch a closed app. Chat, taps and reminders leave scheduled sleep in place. The bed and quilt belong to the built-in figure. Long replies advance automatically. Hover to pause and move away to continue.
+
 ## Companionship & growth
 
 Open **Companionship & growth** to review personal preferences, shared memories, projects, reading notes and the past seven days. Explicit choices take effect immediately. Repeated inferred interests, style and habits need evidence from three different days. Removing a preference stops learning that topic. Clearing chat removes the associated preferences and shared memories.
 
 Automatic thinking has a separate request and token allowance (15 requests and 250,000 tokens per day by default). Usage is estimated when the service does not report it. The optional background model uses the current endpoint. Adaptive mode delivers up to five spontaneous messages per day and extends the interval after unanswered messages. Quiet mode leaves scheduled alarms and direct chat available.
 
-Public subscriptions are off by default. They require browser permission, automatic thinking and explicit HTTPS URLs without query strings. Only public static text or the first feed entry is read. No sign-in, redirects or script execution. With learning enabled, excerpts are sent to the configured model. Disabling subscriptions clears subscription notes. Keep the whole local-data folder when upgrading. Memory snapshots alone do not include the dialogue database.
+Public subscriptions are off by default. They require browser permission, automatic thinking and explicit HTTPS URLs without query strings. Only public static text or the first feed entry is read. No sign-in, redirects or script execution. With learning enabled, excerpts are sent to the configured model. Disabling subscriptions clears subscription notes. Keep the whole local-data folder when upgrading. Older single-file snapshots contain Memory only.
+
+### Evidence, reading and backups
+
+- Preview paired Memory and dialogue backups. Restore to a separate directory. Clearing chat offers a backup by default. Protect these unencrypted files.
+- Search quotes and contexts, review dated evidence, withdraw individual sources and correct inferred preferences.
+- Resume local reading and see excerpts and progress. Offline time does not count as activity.
+- Prioritize or mute topics. Proactive messages wait during input, full-screen use and rest. Delivery is deduplicated across restarts.
+- Inspect sources, context and conflicting meanings. Label original sources with an approved URL and publisher separated by a vertical bar. Reposts do not count as independent support. Automated checks can misclassify sources.
+- Confirm, correct and forget nicknames, shared topics, experiences, jokes, habits and opinions. Opinions stay separate from user quotes.
+
+Also includes profile search, routine controls, interrupted chat recovery, crash recovery, reading speed and desktop avoidance. Some new controls and messages are in Simplified Chinese only.
 
 ## Features
 

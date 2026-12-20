@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
-import {mkdirSync,mkdtempSync,rmSync} from 'node:fs';
+import {renameSync,writeFileSync,mkdirSync,mkdtempSync,rmSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {openCore} from '../hosts/electron.cjs';
 
@@ -43,12 +43,34 @@ test('learning survives model changes, respects removal, chat priority and profi
   assert.equal(row.active,true);assert.equal(row.quote,'short answers');
   await c.close();c=start('beta');learning=false;
   await ask('What about now?');assert.equal(context.companionship[0].value,'brief');
-  await coach('edit',{key:row.key,value:'use detail'});
+  const snap=await c.call({op:'snapshot'});
+  const preview=await c.call({op:'preview_snapshot',name:snap.name});
+  assert(preview.full && preview.messages>=2 && preview.growth===1);
+  await coach('edit' ,{key:row.key,value:'use detail'});
   await ask('Continue');assert.equal(context.companionship[0].value,'use detail');
-  await coach('remove',{key:row.key});learning=true;
+  const restored=async name=>{
+    const dest=await c.call({op:'restore_snapshot',name});
+    const copy=openCore(exe,dest.directory);
+    try{
+      const state=await copy.call({op:'daily',session:'desktop',action:{op:'get',companion:true}});
+      return state.rows;
+    }finally{await copy.close()}
+  };
+  assert.equal((await restored(snap.name))[0].value,'use detail');
+  await coach('remove' ,{key:row.key});learning=true;
+  assert.deepEqual(await restored(snap.name),[]);
   await ask('short answers');assert.deepEqual((await coach()).rows,[]);
   await coach('resumeLearning');await ask('short answers');assert.equal((await coach()).rows.length,1);
-  await run('clear',{revision:(await run('history')).revision});
+  const rev=(await run('history')).revision;
+  await assert.rejects(run('clear',{revision:rev-1,backup:true}),/session_conflict/);
+  const cleared=await run('clear',{revision:rev,backup:true});
+  assert.equal((await restored(cleared.backup))[0].value,'brief');
+  const pair=join(dir,'memory-snapshots',cleared.backup.replace(/\.sqlite3$/,'.dialogue'));
+  renameSync(pair,pair+'.temp');
+  await assert.rejects(c.call({op:'preview_snapshot',name:cleared.backup}),/snapshot_untrusted/);
+  renameSync(pair+'.temp',pair);
+  writeFileSync(pair,'bad');
+  await assert.rejects(restored(cleared.backup),/snapshot_untrusted/);
   assert.deepEqual((await coach()).rows,[]);
   await coach('save',{config:{...config,learning:false}});await ask('short answers');
   assert.deepEqual((await coach()).rows,[]);
