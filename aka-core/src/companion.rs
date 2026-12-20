@@ -10,11 +10,14 @@ const DAY: i64 = 86400;
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
     pub mode: String,
+    pub prefer_topics:Vec<String>,
+    pub avoid_topics:Vec<String>,
     pub learning: bool,
     pub calls: u32,
     pub tokens: u64,
     pub model: String,
     pub urls: Vec<String>,
+    pub publishers: Vec<String>,
     pub subscribe: bool,
     pub visits: u32,
     pub pages: usize,
@@ -24,11 +27,14 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             mode: "adaptive".into(),
+            prefer_topics:vec![],
+            avoid_topics:vec![],
             learning: true,
             calls: 15,
             tokens: 250000,
             model: String::new(),
             urls: vec![],
+            publishers:vec![],
             subscribe: false,
             visits: 3,
             pages: 5,
@@ -40,8 +46,10 @@ impl Default for Config {
 #[serde(default, rename_all = "camelCase")]
 pub struct State {
     pub config: Config,
+    pub agenda:crate::agenda::Agenda,
     pub rows: Vec<Value>,
     muted: Vec<String>,
+    withdrawn: Vec<Value>,
     pub day: String,
     pub calls: u32,
     pub tokens: u64,
@@ -49,7 +57,7 @@ pub struct State {
     sent: u32,
     missed: u32,
     last_sent: i64,
-    last_chat: i64,
+    pub(crate) last_chat: i64,
     quiet_until: i64,
     pub pages: Vec<Value>,
     pub visits: u32,
@@ -82,6 +90,42 @@ fn live(r: &Value, v: &Visibility) -> bool {
 fn key(kind: &str, topic: &str) -> String {
     crate::life::text_key(&format!("{kind}:{}", topic.to_lowercase()))
 }
+// One original message per local date. A later review uses the message date.
+fn recount(row: &mut Value, v: &Visibility) -> bool {
+    if let Some(history) = row["history"].as_array_mut() {
+        history.retain(|h| live(h, v))
+    }
+    let explicit = row["explicit"] == true;
+    if explicit || !row["sources"].is_array() {
+        return live(row, v);
+    }
+    let sources = row["sources"].as_array_mut().unwrap();
+    sources.retain(|p| live(p, v));
+    sources.sort_by(|a, b| a["day"].as_str().cmp(&b["day"].as_str()));
+    sources.dedup_by(|a, b| a["day"] == b["day"]);
+    if sources.len() > 366 {
+        sources.drain(..sources.len() - 366);
+    }
+    let Some(last) = sources.last().cloned() else {
+        return false;
+    };
+    let count = sources.len();
+    row["proof"] = json!(sources.iter().map(|p| &p["source"]).collect::<Vec<_>>());
+    for k in ["source", "quote", "day", "at"] {
+        row[k] = last[k].clone()
+    }
+    row["count"] = json!(count);
+    row["active"] =
+        json!(count >= 3 && matches!(row["kind"].as_str(), Some("style" | "interest" | "habit")));
+    live(row, v)
+}
+fn evidence_for(msg: &Value, quote: &str, t: LocalTime) -> Value {
+    let origin = msg["ts"]
+        .as_str()
+        .and_then(|s| s.parse::<LocalTime>().ok())
+        .unwrap_or(t);
+    json!({"source":msg["id"],"quote":quote,"day":origin.date_naive().to_string(),"at":origin.timestamp()})
+}
 impl State {
     pub fn load(db: &Dialogues, s: &str, t: LocalTime) -> Result<Self, &'static str> {
         crate::dialogue::check_session(s)?;
@@ -95,6 +139,55 @@ impl State {
             Some(b) => serde_json::from_str(&b).map_err(|_| ERR)?,
             None => Self::default(),
         };
+        // Older profiles have IDs without dates. Only reconstruct traceable excerpts.
+        for r in &mut x.rows {
+            if r["explicit"] == true || r["sources"].is_array() {
+                continue;
+            }
+            let mut items = vec![];
+            for id in r["proof"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(std::iter::once(&r["source"]))
+            {
+                let Some(key) = id.as_str() else { continue };
+                let record:Option<(String,String)>=db.0.query_row("SELECT ts,text FROM transcript WHERE session=?1 AND role='user' AND key=?2",params![s,key],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|_|ERR)?;
+                if let Some((ts, text)) = record {
+                    if let Ok(time) = ts.parse::<LocalTime>() {
+                        let quote = r["quote"]
+                            .as_str()
+                            .filter(|q| text.contains(q))
+                            .map(str::to_string)
+                            .unwrap_or_else(|| text.chars().take(180).collect());
+                        items.push(evidence_for(&json!({"id":key}), &quote, time));
+                    }
+                }
+            }
+            if !items.is_empty() {
+                r["sources"] = json!(items);
+                recount(r, &Visibility::default());
+            }
+        }
+        for r in &mut x.rows {
+            if r["sources"].is_array() {
+                let key = r["key"].clone();
+                if r["explicit"] != true {
+                    r["sources"].as_array_mut().unwrap().retain(|p| {
+                        !x.withdrawn
+                            .iter()
+                            .any(|w| w["key"] == key && w["source"] == p["source"])
+                    });
+                }
+            }
+        }
+        x.rows.retain(|r| {
+            !x.withdrawn.iter().any(|p| {
+                p["key"] == r["key"]
+                    && p["source"] == r["source"]
+                    && (r["explicit"] == true || !r["sources"].is_array())
+            })
+        });
         let day = t.date_naive().to_string();
         if x.day != day {
             x.day = day;
@@ -203,6 +296,13 @@ impl State {
         if self.muted.contains(&k) {
             return Err("topic_disabled");
         }
+        if self
+            .withdrawn
+            .iter()
+            .any(|p| p["key"] == k && p["source"] == msg["id"])
+        {
+            return Err("missing_source");
+        }
         let value = field(a, "value", 180)?;
         let scene = a["scene"]
             .as_str()
@@ -211,27 +311,25 @@ impl State {
             .take(64)
             .collect::<String>();
         let prior = self
-            .rows
+            .visible(v)
             .iter()
             .find(|r| r["key"] == k && live(r, v))
             .cloned()
             .unwrap_or(Value::Null);
         let same = prior["value"] == value;
-        if action == "infer" && prior["active"] == true && same && prior["explicit"] == true {
+        if (action == "infer" || action == "explicit")
+            && prior["active"] == true
+            && same
+            && prior["explicit"] == true
+        {
             return Ok(json!({"active":true,"unchanged":true}));
         }
         if !same && !prior.is_null() && action == "infer" && prior["active"] == true {
             return Err("confirm_correction");
         }
-        let count = if same {
-            prior["count"].as_u64().unwrap_or(1)
-                + u64::from(prior["day"] != self.day && prior["source"] != msg["id"])
-        } else {
-            1
-        };
-        let active = matches!(action, "explicit" | "correct")
-            || same && prior["active"] == true
-            || count >= 3 && matches!(kind, "style" | "interest" | "habit");
+        if prior["edited"] == true && !same && action != "correct" {
+            return Err("confirm_correction");
+        }
         let mut history = prior["history"].as_array().cloned().unwrap_or_default();
         if !same && !prior.is_null() {
             history.insert(
@@ -240,16 +338,24 @@ impl State {
             );
             history.truncate(5)
         }
-        let mut proof = if same {
-            prior["proof"].as_array().cloned().unwrap_or_default()
+        let mut sources = if same && action == "infer" {
+            prior["sources"].as_array().cloned().unwrap_or_default()
         } else {
             vec![]
         };
-        if !proof.contains(&msg["id"]) {
-            proof.push(msg["id"].clone())
+        let item = evidence_for(msg, quote, t);
+        if !sources
+            .iter()
+            .any(|p| p["source"] == item["source"] || p["day"] == item["day"])
+        {
+            sources.push(item.clone());
         }
-        proof.truncate(3);
-        let row = json!({"proof":proof,"key":k,"kind":kind,"topic":topic,"value":value,"scene":scene,"source":msg["id"],"quote":quote,"day":self.day,"at":t.timestamp(),"count":count,"active":active,"history":history,"explicit":action!="infer"});
+        let mut row = json!({"proof":[msg["id"]],"sources":sources,"key":k,"kind":kind,"topic":topic,"value":value,"scene":scene,"source":msg["id"],"quote":quote,"day":item["day"],"at":item["at"],"count":1,"active":action!="infer","history":history,"explicit":action!="infer"});
+        if !recount(&mut row, v) {
+            return Err("missing_source");
+        }
+        let count = row["count"].clone();
+        let active = row["active"].clone();
         self.rows.retain(|r| r["key"] != k);
         if self.rows.len() >= 500 {
             if let Some(pos) = self.rows.iter().rposition(|r| r["active"] != true) {
@@ -263,6 +369,14 @@ impl State {
         Ok(json!({"active":active,"days":count}))
     }
     fn remove(&mut self, k: &str) {
+        for r in self.rows.iter().filter(|r| r["key"] == k) {
+            for id in r["proof"].as_array().into_iter().flatten() {
+                let p = json!({"key":k,"source":id});
+                if !self.withdrawn.contains(&p) {
+                    self.withdrawn.push(p)
+                }
+            }
+        }
         self.rows.retain(|r| r["key"] != k);
         if !self.muted.iter().any(|m| m == k) {
             self.muted.push(k.to_string())
@@ -271,13 +385,8 @@ impl State {
     pub fn visible(&self, v: &Visibility) -> Vec<Value> {
         self.rows
             .iter()
-            .filter(|r| {
-                live(r, v)
-                    && r["history"]
-                        .as_array()
-                        .is_none_or(|hs| hs.iter().all(|h| live(h, v)))
-            })
             .cloned()
+            .filter_map(|mut r| recount(&mut r, v).then_some(r))
             .collect()
     }
     pub fn context(&self, v: &Visibility, t: i64, query: &str) -> Value {
@@ -298,6 +407,9 @@ impl State {
                     r["topic"], r["value"]
                 )))
                 .count();
+            if r["explicit"] != true && age >= 90 && hits == 0 {
+                continue;
+            }
             let permanent = matches!(kind, "boundary" | "memory" | "feedback");
             if kind == "shared" && hits == 0 && age > 2 {
                 continue;
@@ -337,9 +449,23 @@ impl State {
                 {
                     return Err(BAD);
                 }
+                for list in [&c.prefer_topics,&c.avoid_topics]{
+                    if list.len()>32 || list.iter().any(|s|!s.chars().any(char::is_alphanumeric)||s.chars().count()>40||s.chars().any(char::is_control)){return Err(BAD)}
+                }
                 for url in &mut c.urls {
                     *url = crate::reading::address(url)?.to_string()
                 }
+                if c.publishers.len()>25{return Err(BAD)}
+                let mut declared=std::collections::HashSet::new();
+                let mut publishers=vec![];
+                for line in &c.publishers{
+                    let (u,group)=line.split_once('|').ok_or(BAD)?;
+                    let url=crate::reading::address(u.trim())?.to_string();
+                    if !c.urls.contains(&url){continue}
+                    if !declared.insert(url.clone())||group.chars().count()>48||!group.chars().any(char::is_alphanumeric)||group.contains('|')||group.chars().any(char::is_control){return Err(BAD)}
+                    publishers.push(format!("{} | {}",url,group.trim()));
+                }
+                c.publishers=publishers;
                 if c.subscribe && (!browser || c.urls.is_empty()) {
                     return Err("check_sources");
                 }
@@ -370,14 +496,35 @@ impl State {
                     t.timestamp() + a["minutes"].as_i64().unwrap_or(60).clamp(0, 1440) * 60
             }
             "resumeLearning" => st.muted.clear(),
-            "remove" if st.rows.iter().any(|r| r["key"] == id) => st.remove(id),
-            "approve" | "edit" => {
+            "withdraw" => {
+                let source = field(a, "source", 160)?;
                 let r = st
                     .rows
                     .iter_mut()
-                    .find(|r| r["key"] == id && live(r, v))
+                    .find(|r| r["key"] == id && r["explicit"] != true)
                     .ok_or(BAD)?;
+                let sources = r["sources"].as_array_mut().ok_or(BAD)?;
+                if !sources.iter().any(|p| p["source"] == source) {
+                    return Err(BAD);
+                }
+                sources.retain(|p| p["source"] != source);
+                st.withdrawn.push(json!({"key":id,"source":source}));
+                if !recount(r, v) {
+                    st.rows.retain(|r| r["key"] != id);
+                }
+            }
+            "remove" if st.rows.iter().any(|r| r["key"] == id) => st.remove(id),
+            "approve" | "edit" => {
+                let r = st.rows.iter_mut().find(|r| r["key"] == id).ok_or(BAD)?;
+                if !recount(r, v) {
+                    return Err(BAD);
+                }
                 if a["op"] == "edit" {
+                    let prior = json!({"value":r["value"],"source":r["source"],"day":r["day"]});
+                    if let Some(h) = r["history"].as_array_mut() {
+                        h.insert(0, prior);
+                        h.truncate(5);
+                    }
                     r["value"] = json!(field(a, "value", 180)?);
                     r["edited"] = json!(true);
                 }
@@ -392,17 +539,14 @@ impl State {
             st.save(db, s)?
         }
         let mut view = json!(st);
+        view.as_object_mut().unwrap().remove("agenda");
         view.as_object_mut().unwrap().remove("skipped");
+        view.as_object_mut().unwrap().remove("withdrawn");
         view["rows"] = json!(st.visible(v));
         view["muted"] = json!(st.muted.len());
-        if browser {view["glossary"]=json!(st.glossary(v));}
         view["browser"] = json!(browser);
         view["now"] = json!(t.timestamp());
-        view["notes"] = json!(st
-            .notes
-            .iter()
-            .filter(|n| browser && live(n, v))
-            .collect::<Vec<_>>());
+        view["notes"]=if browser{json!(st.annotated(v))}else{json!([])};
         view.as_object_mut().unwrap().remove("pages");
         view.as_object_mut().unwrap().remove("readingQueue");
         Ok(view)
@@ -432,12 +576,13 @@ impl State {
             if v.hidden_messages.contains(&id)
                 || !v.line(&text)
                 || !ts
+                    .as_ref()
                     .and_then(|x| chrono::DateTime::parse_from_rfc3339(&x).ok())
                     .is_some_and(|x| (0..DAY).contains(&(t - x.timestamp())))
             {
                 continue;
             }
-            items.push(json!({"id":id,"text":text.chars().take(180).collect::<String>()}));
+            items.push(json!({"id":id,"ts":ts,"text":text.chars().take(180).collect::<String>()}));
             if items.len() == 6 {
                 break;
             }
@@ -563,7 +708,55 @@ mod tests {
         assert_eq!(st.log[0]["at"], t.timestamp() - 8 * DAY);
         assert!(State::load(&db, "other", t).unwrap().rows.is_empty());
         v.hidden_messages.insert("aka:1".into());
-        assert!(st.visible(&v).is_empty());
+        let visible = st.visible(&v);
+        assert_eq!(visible[0]["count"], 179);
+        assert_eq!(visible[0]["active"], true);
+        assert!(!visible[0]["proof"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("aka:1")));
+    }
+    #[test]
+    fn withdrawal_recounts_original_days_and_blocks_replay() {
+        let db = Dialogues::open(std::path::Path::new(":memory:")).unwrap();
+        let mut st = State::default();
+        let t = now();
+        let v = Visibility::default();
+        for i in 0..4 {
+            let (a, mut m) = sample(i);
+            m["ts"] = json!((t + chrono::Duration::days(i.min(2))).to_rfc3339());
+            st.learn(&a, &m, &v, t + chrono::Duration::days(i + 1))
+                .unwrap();
+        }
+        assert_eq!(st.rows[0]["count"], 3);
+        let op = json!({"op":"withdraw","key":st.rows[0]["key"],"source":"aka:1"});
+        st.save(&db, "desktop").unwrap();
+        let view = State::host(&db, "desktop", &op, t, &v, false).unwrap();
+        assert_eq!(view["rows"][0]["count"], 2);
+        assert_eq!(view["rows"][0]["active"], false);
+        let mut st = State::load(&db, "desktop", t).unwrap();
+        assert!(st.learn(&sample(1).0, &sample(1).1, &v, t).is_err());
+    }
+    #[test]
+    fn old_inferences_need_relevance_and_manual_corrections_win() {
+        let db = Dialogues::open(std::path::Path::new(":memory:")).unwrap();
+        let mut st = State::default();
+        let v = Visibility::default();
+        let t = now();
+        for day in 0..3 {
+            let (a, m) = sample(day);
+            st.learn(&a, &m, &v, t + chrono::Duration::days(day))
+                .unwrap();
+        }
+        let later = t.timestamp() + 100 * DAY;
+        assert_eq!(st.context(&v, later, ""), json!([]));
+        assert_eq!(st.context(&v, later, "length")[0]["value"], "brief");
+        st.save(&db, "desktop").unwrap();
+        let edit = json!({"op":"edit","key":st.rows[0]["key"],"value":"detailed"});
+        State::host(&db, "desktop", &edit, t, &v, false).unwrap();
+        let mut s = State::load(&db, "desktop", t).unwrap();
+        assert!(s.learn(&sample(4).0, &sample(4).1, &v, t).is_err());
+        assert_eq!(s.context(&v, later, "")[0]["value"], "detailed");
     }
     #[test]
     fn corrections_and_opt_out_beat_inferences() {

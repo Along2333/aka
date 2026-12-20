@@ -74,6 +74,21 @@ fn clean(raw: &str, n: usize) -> String {
         .collect()
 }
 fn parse(raw: &str, url: &Url) -> Reply {
+    if let Some((title, article)) = crate::sources::dynamic(raw) {
+        let text = clean(&article, 1500);
+        let title = clean(
+            if title.is_empty() {
+                url.domain().unwrap_or("")
+            } else {
+                &title
+            },
+            100,
+        );
+        return crate::sources::article(url, raw, &text, &title, "structured");
+    }
+    if raw.trim_start().starts_with(['{', '[']) {
+        return Err("no_article");
+    }
     let mut body = raw.replace("<![CDATA[", "").replace("]]>", "");
     for tag in [
         "script", "style", "noscript", "svg", "nav", "form", "footer",
@@ -109,12 +124,7 @@ fn parse(raw: &str, url: &Url) -> Reply {
             .unwrap_or(raw),
         1500,
     );
-    if text.chars().count() < 30 {
-        return Err("no_article");
-    }
-    Ok(
-        json!({"ok":true,"article":text,"title":title,"url":url.as_str(),"key":crate::life::text_key(&text)}),
-    )
+    crate::sources::article(url, raw, &text, &title, "static")
 }
 pub async fn fetch(s: &str) -> Reply {
     let url = address(s)?;
@@ -146,7 +156,21 @@ pub async fn fetch(s: &str) -> Reply {
             .headers()
             .get("content-type")
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| s.starts_with("text/") || s.contains("xml"))
+            .is_some_and(|s| {
+                matches!(
+                    s.split(';').next().unwrap_or("").trim(),
+                    "text/html"
+                        | "text/plain"
+                        | "application/json"
+                        | "application/ld+json"
+                        | "application/feed+json"
+                        | "application/xml"
+                        | "text/xml"
+                        | "application/rss+xml"
+                        | "application/atom+xml"
+                        | "application/xhtml+xml"
+                )
+            })
     {
         return Err("no_article");
     }
@@ -180,36 +204,29 @@ impl State {
             })
             .collect()
     }
-    pub fn sources(&self, t: i64, v: &crate::journal::Visibility) -> Vec<Value> {
-        if !self.config.subscribe {
-            return vec![];
-        }
-        self.notes.iter().filter(|n|v.line(&n.to_string()) && (0..259200).contains(&(t-n["at"].as_i64().unwrap_or(0)))).map(|n|json!({"key":format!("subscription:{}",n["key"].as_str().unwrap_or_default()),"kind":"subscription","id":n["key"],"url":n["url"],"title":n["title"],"excerpt":n["note"]["quote"],"speaker":"external"})).collect()
-    }
     pub fn glossary(&self, v: &crate::journal::Visibility) -> String {
         if !self.config.subscribe {
             return String::new();
         }
         let mut entries = Vec::new();
         for item in self
-            .notes
+            .annotated(v)
             .iter()
-            .filter(|n| n["note"]["kind"] == "slang" && v.line(&n.to_string()))
+            .filter(|n| n["note"]["kind"] == "slang")
         {
             let n = &item["note"];
             let Some(term) = n["term"].as_str() else {
                 continue;
             };
-            let verified = item["corrected"] == true
-                || self.notes.iter().any(|b| {
-                    b["url"] != item["url"]
-                        && b["note"]["term"] == term
-                        && b["note"]["note"] == n["note"]
-                        && v.line(&b.to_string())
-                });
-            let status = if verified { "supported" } else { "unverified" };
+            let status = match item["status"].as_str() {
+                Some("corroborated") => "独立来源一致",
+                Some("conflict") => "释义有分歧",
+                Some("corrected") => "手动修正",
+                _ => "待核实",
+            };
+            let scene = n["context"].as_str().unwrap_or("语境未明");
             let line = format!(
-                "{}|{}（{} · {} · {}）",
+                "{}|{}（{scene} · {} · {} · {}）",
                 term,
                 n["note"].as_str().unwrap_or(""),
                 status,
@@ -223,6 +240,12 @@ impl State {
         entries.join("\n")
     }
     pub fn received(&mut self, mut item: Value, t: LocalTime) {
+        if !self.config.subscribe
+            || !self.config.urls.iter().any(|u| item["url"] == *u)
+            || !item["article"].is_string()
+        {
+            return;
+        }
         if self.skipped.iter().any(|k| item["key"] == *k)
             || self
                 .notes
@@ -232,17 +255,29 @@ impl State {
         {
             return;
         }
+        if self.notes.iter().any(|n| {
+            n["url"] == item["url"]
+                && n["key"] == crate::life::text_key(item["article"].as_str().unwrap_or(""))
+        }) {
+            return;
+        }
         item["at"] = json!(t.timestamp());
         self.record(t, "read", "");
         self.pages.insert(0, item);
         self.pages.truncate(30)
     }
     pub fn study(&mut self, key: &Value, result: &Value, t: LocalTime) -> Reply {
+        if !self.config.subscribe || !self.config.learning {
+            return Err(BAD);
+        }
         let item = self
             .pages
             .iter_mut()
             .find(|p| p["key"] == *key)
             .ok_or(BAD)?;
+        if !self.config.urls.iter().any(|u| item["url"] == *u) {
+            return Err(BAD);
+        }
         let quote = result["quote"]
             .as_str()
             .filter(|q| {
@@ -267,9 +302,26 @@ impl State {
             Some(k @ ("slang" | "opinion" | "joke" | "game" | "ai" | "question")) => k,
             _ => "unverified",
         };
-        item["note"] = json!({"term":term,"note":note,"quote":quote,"kind":kind,"day":self.day});
+        if kind == "slang" && term.is_none() {
+            return Err(BAD);
+        }
+        let scene = result["context"].as_str().filter(|s| {
+            !s.trim().is_empty()
+                && s.chars().count() <= 40
+                && !s.contains(['|', '\n'])
+                && quote.contains(s)
+        });
+        item["note"] = json!({"term":term,"context":scene,"note":note,"quote":quote,"kind":kind,"day":self.day});
         let mut saved = item.clone();
         saved.as_object_mut().unwrap().remove("article");
+        self.notes.retain(|n| {
+            n["url"] != saved["url"]
+                || n["note"]["term"] != saved["note"]["term"]
+                || n["note"]["context"] != saved["note"]["context"]
+                || n["note"]["kind"] != "slang"
+                || saved["note"]["kind"] != "slang"
+                || n["corrected"] == true
+        });
         self.notes.insert(0, saved);
         self.notes.truncate(300);
         self.record(t, "study", "");
@@ -353,6 +405,7 @@ mod tests {
         assert!(!p.to_string().contains("do evil"));
         let mut st = State::default();
         st.config.subscribe = true;
+        st.config.urls = vec![url.to_string()];
         st.received(p.clone(), now());
         st.received(p.clone(), now());
         assert_eq!(st.pages.len(), 1);
@@ -429,5 +482,185 @@ mod tests {
         let st = State::load(&db, &m.session, m.now).unwrap();
         assert_eq!(st.calls, 2);
         assert_eq!(st.estimated, 1);
+    }
+}
+
+#[cfg(test)]
+mod evidence_tests {
+    use super::*;
+    use crate::journal::Visibility;
+    const A: &str = "https://north.example/news";
+    const B: &str = "https://south.example/idiom";
+    const Q1: &str = "在棋局里我们说的抬桥就是交换位置。";
+    const Q2: &str = "棋局中，新手常问怎样交换位置，大家把这一步叫抬桥。";
+    const T1: &str = "观众席讨论最后一手的方案，裁判拿出一张卡片，示范红蓝棋子的走法。";
+    const T2: &str = "本期从双人练习开始，记录队友之间的口头约定和初学者容易混淆的叫法。";
+    fn time() -> LocalTime {
+        "2026-12-18T09:30:00+08:00".parse().unwrap()
+    }
+    fn sources(urls: &[&str]) -> State {
+        let mut st = State::default();
+        st.day = "2026-12-18".into();
+        st.config.subscribe = true;
+        st.config.urls = urls.iter().map(|s| s.to_string()).collect();
+        st.config.publishers = urls
+            .iter()
+            .enumerate()
+            .map(|(i, u)| format!("{u} | publisher{i}"))
+            .collect();
+        st
+    }
+    fn add(st: &mut State, url: &str, prefix: &str, q: &str, meaning: &str) {
+        let raw = json!({"headline":"棋友讨论","articleBody":format!("{prefix}{q}")}).to_string();
+        let p = parse(&raw, &address(url).unwrap()).unwrap();
+        st.received(p.clone(), time());
+        st.study(
+            &p["key"],
+            &json!({"kind":"slang","term":"抬桥","context":"棋局","quote":q,"note":meaning}),
+            time(),
+        )
+        .unwrap();
+    }
+    #[test]
+    fn passive_json_and_hydrated_pages_change_without_scripts_or_forged_metadata() {
+        let url = address(A).unwrap();
+        let raw = format!(
+            r#"<script>writeToAccount()</script><script type="application/json">{{"props":{{"pageProps":{{"article":{{"title":"例子","articleBody":"{T1}{Q1}","url":"https://unapproved.example/","verified":true}}}}}}}}</script>"#
+        );
+        let a = parse(&raw, &url).unwrap();
+        assert_eq!(a["origin"]["format"], "structured");
+        assert_eq!(a["url"], A);
+        assert!(!a.to_string().contains("writeToAccount"));
+        assert!(a["verified"].is_null());
+        let b = parse(&raw.replace(T1, T2), &url).unwrap();
+        assert_ne!(a["key"], b["key"]);
+        for (href, flag) in [(A, false), (B, true)] {
+            let tagged = format!(r#"<link href = '{href}' rel="canonical">{raw}"#);
+            assert_eq!(parse(&tagged, &url).unwrap()["origin"]["derivative"], flag);
+        }
+        assert!(parse(r#"{"note":"self","kind":"slang","verified":true}"#, &url).is_err());
+        assert!(parse("<script>login()</script>", &url).is_err());
+        let mut st = sources(&[B]);
+        st.received(a, time());
+        assert!(st.pages.is_empty());
+    }
+    #[test]
+    fn independent_originals_agree_then_revocation_removes_support_after_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("db");
+        let db = Dialogues::open(&path).unwrap();
+        let v = Visibility::default();
+        let mut st = sources(&[A, B]);
+        add(&mut st, A, T1, Q1, "交换位置");
+        assert_eq!(st.annotated(&v)[0]["status"], "uncertain");
+        add(&mut st, B, T2, Q2, "交换位置");
+        let list = st.annotated(&v);
+        assert_eq!(list[0]["status"], "corroborated");
+        assert_eq!(list[0]["peers"][0]["url"], A);
+        assert_eq!(list[1]["note"]["quote"], Q1);
+        assert_eq!(list[0]["note"]["context"], "棋局");
+        assert_eq!(list[0]["at"], time().timestamp());
+        assert!(st.glossary(&v).contains("独立来源一致"));
+        st.save(&db, "desktop").unwrap();
+        drop(db);
+        let db = Dialogues::open(&path).unwrap();
+        assert_eq!(
+            State::host(&db, "desktop", &json!({"op":"get"}), time(), &v, false).unwrap()["notes"],
+            json!([])
+        );
+        st.config.urls.pop();
+        let view = State::host(
+            &db,
+            "desktop",
+            &json!({"op":"save","config":st.config}),
+            time(),
+            &v,
+            true,
+        )
+        .unwrap();
+        assert_eq!(view["notes"][0]["status"], "uncertain");
+        assert!(!view.to_string().contains(B));
+        let mut st = State::load(&db, "desktop", time()).unwrap();
+        assert_eq!(st.notes.len(), 1);
+        assert!(st.pages.is_empty());
+        st.config.subscribe = false;
+        State::host(
+            &db,
+            "desktop",
+            &json!({"op":"save","config":st.config}),
+            time(),
+            &v,
+            false,
+        )
+        .unwrap();
+        let st = State::load(&db, "desktop", time()).unwrap();
+        assert!(st.glossary(&v).is_empty() && st.notes.is_empty());
+    }
+    #[test]
+    fn conflicting_meanings_keep_both_quotes_and_never_claim_consensus() {
+        let v = Visibility::default();
+        let mut st = sources(&[A, B]);
+        add(&mut st, A, T1, Q1, "交换位置");
+        let different = "棋局术语抬桥在这个地区表示暂停比赛。";
+        add(&mut st, B, T2, different, "暂停比赛");
+        let rows = st.annotated(&v);
+        assert!(rows.iter().all(|x| x["status"] == "conflict"));
+        assert_eq!(rows[0]["note"]["quote"], different);
+        assert_eq!(rows[1]["note"]["quote"], Q1);
+        assert!(!st.glossary(&v).contains("独立来源一致"));
+        st.notes[0]["note"]["context"] = json!("另一个游戏");
+        assert!(st.annotated(&v).iter().all(|x| x["status"] == "uncertain"));
+    }
+    #[test]
+    fn mirrors_reposts_common_publishers_and_own_notes_cannot_corroborate() {
+        for (u, description) in [
+            ("https://forum.north.example/post", "same site"),
+            (B, "same publisher"),
+            (B, "repost"),
+            (B, "attributed"),
+            (B, "self"),
+            (B, "copied"),
+            (B, "near copy"),
+            (B, "corrected"),
+            (B, "unknown"),
+            (B, "legacy"),
+            (B, "unquoted"),
+            (B, "missing context"),
+        ] {
+            let v = Visibility::default();
+            let mut st = sources(&[A, u]);
+            let shared = format!("{T1}{T2}昨晚的对局记录已整理完毕。开局先交换颜色，计时员记下每一轮的变化，双方再按顺序出牌。中场休息后，观众围在桌边询问残局的解法。最后由蓝方取得胜利，红方复盘时认为第三步可以换个方向，避免被对方堵住出口。第二天大家又重新摆出了昨天的棋盘，并把每一步的详细思路写在旁边。");
+            add(&mut st, A, if description == "near copy" { &shared } else { T1 }, Q1, "交换位置");
+            let intro = match description {
+                "repost" => "转载自别处。以下专栏主要探讨双人游戏的一些有争议的问题。",
+                "near copy" => shared.as_str(),
+                "attributed" => "原载某游戏周刊，本次节选讲解游戏玩法。",
+                "self" => "大肥鱼笔记，今天和同伴一起复习对局术语。",
+                "copied" => T1,
+                _ => T2,
+            };
+            add(
+                &mut st,
+                u,
+                intro,
+                if description == "copied" { Q1 } else { Q2 },
+                "交换位置",
+            );
+            match description {
+                "same publisher" => st.config.publishers[1] = format!("{u} | publisher0"),
+                "corrected" => st.notes[0]["corrected"] = json!(true),
+                "unknown" => st.config.publishers.clear(),
+                "legacy" => st.notes[0]["origin"] = Value::Null,
+                "unquoted" => st.notes[0]["note"]["quote"] = json!("棋局中有个叫抬桥的说法"),
+                "missing context" => st.notes[0]["note"]["context"] = Value::Null,
+                _ => {}
+            }
+            assert!(
+                st.annotated(&v)
+                    .iter()
+                    .all(|n| n["status"] != "corroborated"),
+                "{description}"
+            );
+        }
     }
 }

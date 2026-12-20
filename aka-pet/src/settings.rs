@@ -10,6 +10,9 @@ pub struct Settings {
     pub dock_pos: String,
     pub fade_delay: u32,
     pub scale: u32,
+    pub reading_speed:u32,
+    pub typing_speed:u32,
+    pub avoid_mode:String,
     pub panel_opacity: u32,
     pub always_on_top: bool,
     pub remember_pos: bool,
@@ -17,6 +20,7 @@ pub struct Settings {
     pub allow_screen_view: bool,
     pub allow_cua: bool,
     pub allow_terminal: bool,
+    pub stable_activity: Option<[String;2]>,
     pub window_pos: Option<[i32; 2]>,
     pub model_url: String,
     pub model_name: String,
@@ -49,6 +53,9 @@ impl Default for Settings {
             dock_pos: "bottom".into(),
             fade_delay: 1000,
             scale: 100,
+            reading_speed:100,
+            typing_speed:100,
+            avoid_mode:"off".into(),
             panel_opacity: 86,
             always_on_top: true,
             remember_pos: true,
@@ -56,6 +63,7 @@ impl Default for Settings {
             allow_screen_view: false,
             allow_cua: false,
             allow_terminal: false,
+            stable_activity: None,
             window_pos: None,
             model_url: String::new(),
             model_name: String::new(),
@@ -94,6 +102,7 @@ impl Settings {
             return s;
         };
         s.apply_patch(&v);
+        s.stable_activity=serde_json::from_value(v["stableActivity"].clone()).ok();
         if let Some(u) = v["modelUrl"].as_str() {
             s.model_url = u.trim().to_owned();
         }
@@ -169,6 +178,9 @@ impl Settings {
                 self.ui_language = lang.to_owned();
             }
         }
+        if let Some(n)=v["readingSpeed"].as_u64(){self.reading_speed=n.clamp(50,300) as u32;}
+        if let Some(n)=v["typingSpeed"].as_u64(){self.typing_speed=n.clamp(50,300) as u32;}
+        if let Some(mode @ ("auto"|"off"|"lock"))=v["avoidMode"].as_str(){self.avoid_mode=mode.into();}
         if let Some(fig) = v["figureMode"].as_str() {
             let fig = if fig == "fox" { "dafeiyu" } else { fig };
             let valid_custom = fig
@@ -263,6 +275,7 @@ impl Settings {
             "dockPos": self.dock_pos,
             "fadeDelay": self.fade_delay,
             "scale": self.scale,
+            "readingSpeed":self.reading_speed,"typingSpeed":self.typing_speed,"avoidMode":self.avoid_mode,
             "panelOpacity": self.panel_opacity,
             "alwaysOnTop": self.always_on_top,
             "rememberPos": self.remember_pos,
@@ -270,6 +283,7 @@ impl Settings {
             "allowScreenView": self.allow_screen_view,
             "allowCua": self.allow_cua,
             "allowTerminal": self.allow_terminal,
+            "stableActivity":self.stable_activity,
             "windowPos": self.window_pos,
             "modelUrl": self.model_url,
             "modelName": self.model_name,
@@ -292,7 +306,8 @@ impl Settings {
             "lastPane": self.last_pane,
         });
         let text = serde_json::to_string_pretty(&body).map_err(|_| "serialize")?;
-        fs::write(path, text).map_err(|_| "io_write".to_owned())
+        let tmp=path.with_extension(format!("{}.tmp",std::process::id()));
+        fs::write(&tmp, text).and_then(|_|fs::rename(&tmp,&path)).map_err(|_| "io_write".to_owned())
     }
 
     pub fn to_public_json(&self) -> Value {
@@ -304,6 +319,7 @@ impl Settings {
             "dockPos": self.dock_pos,
             "fadeDelay": self.fade_delay,
             "scale": self.scale,
+            "readingSpeed":self.reading_speed,"typingSpeed":self.typing_speed,"avoidMode":self.avoid_mode,
             "panelOpacity": self.panel_opacity,
             "alwaysOnTop": self.always_on_top,
             "rememberPos": self.remember_pos,

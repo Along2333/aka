@@ -60,6 +60,10 @@ const drawing = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 360" f
 </svg>`;
 
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+const activityPose = {
+  'browse-read':'ponder', 'browse-forum':'look', 'watch-video':'look',
+  'scroll-phone':'look', 'jot-note':'ponder', 'write-diary':'ponder', 'sip-tea':'hands-to-cheeks',
+};
 const gestures = new Set(['wave', 'wink', 'bow', 'nod', 'shake', 'gentle-cheer', 'hands-to-cheeks',
   'ponder', 'curtsy', 'surprised', 'flustered', 'dizzy', 'music-sway', 'dance', 'look', 'soft-sigh']);
 
@@ -80,6 +84,7 @@ export function mount(container) {
     setRagdoll(angle) { roll = angle; },
     setDragVelocity(vx) { drag = clamp(vx * .012, -18, 18); },
     setActivity(name) {
+      if (Object.hasOwn(activityPose,name)) name=activityPose[name];
       if (name && !gestures.has(name)) { activity = null; return false; }
       activity = name;
       return true;

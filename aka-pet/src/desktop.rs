@@ -507,6 +507,8 @@ pub fn spatial_snapshot(window: &Window) -> Result<Value, String> {
         "winH": size.height,
         "workX": b.position.x,
         "workY": min_y,
+        "workTop": b.position.y,
+        "screen": [monitor.position().x,monitor.position().y,monitor.size().width,monitor.size().height],
         "workW": b.size.width,
         "workH": b.size.height,
         "minX": min_x,
@@ -687,15 +689,43 @@ mod tests {
     }
 }
 
+
 #[tauri::command]
-pub fn companion_available(window:Window)->bool{
-    if user_idle_seconds()<3{return false}
-    #[cfg(windows)]
-    {
-        let Some(m)=window.current_monitor().ok().flatten()else{return false};
-        let Some(r)=crate::cua::foreground_bounds() else{return false};
-        let p=m.position();let s=m.size();
-        if r[0]<=p.x+2 && r[1]<=p.y+2 && r[2]>=p.x+s.width as i32-2 && r[3]>=p.y+s.height as i32-2{return false}
+pub fn avoidance_area(window:Window)->Result<Value,String>{
+    let mut state=spatial_snapshot(&window)?;
+    state["idleSeconds"]=json!(user_idle_seconds());
+    #[cfg(windows)] unsafe {
+        use std::ffi::c_void;
+        #[repr(C)]
+        #[derive(Default)]
+        struct Gui { size:u32,flags:u32,active:isize,focus:isize,capture:isize,menu:isize,moving:isize,caret:isize,rect:[i32;4] }
+        #[repr(C)]
+        #[derive(Default)]
+        struct Info { size:u32,rect:[i32;4],client:[i32;4],style:u32,ex:u32,status:u32,x:u32,y:u32,atom:u16,ver:u16 }
+        #[link(name="user32")]
+        extern "system"{
+            fn GetGUIThreadInfo(id:u32,info:*mut Gui)->i32;
+            fn GetWindowInfo(hwnd:*mut c_void,info:*mut Info)->i32;
+            fn ClientToScreen(hwnd:isize,pt:*mut Point)->i32;
+            fn GetClassNameW(hwnd:*mut c_void,text:*mut u16,n:i32)->i32;
+            fn GetWindowThreadProcessId(hwnd:*mut c_void,pid:*mut u32)->u32;
+        }
+        let fg=GetForegroundWindow();
+        let mut pid=0;
+        let tid=GetWindowThreadProcessId(fg,&mut pid);
+        let mut name=[0u16;64];
+        let len=GetClassNameW(fg,name.as_mut_ptr(),64);
+        let class=String::from_utf16_lossy(&name[..len.max(0) as usize]);
+        if tid==0 || pid==std::process::id() || matches!(class.as_str(),"Progman"|"WorkerW"|"Shell_TrayWnd"|"Shell_SecondaryTrayWnd"){return Ok(state)}
+        let mut info=Info{size:std::mem::size_of::<Info>() as u32,..Default::default()};
+        if GetWindowInfo(fg,&mut info)!=0 {state["foreground"]=json!(info.rect);}
+        let mut gui=Gui{size:std::mem::size_of::<Gui>() as u32,..Default::default()};
+        if GetGUIThreadInfo(tid,&mut gui)!=0 && gui.caret!=0 {
+            let mut p=Point{x:gui.rect[0],y:gui.rect[1]};
+            if ClientToScreen(gui.caret,&mut p)!=0{state["caret"]=json!([p.x,p.y]);}
+        }
+        let mut p=Point{x:0,y:0};
+        if GetCursorPos(&mut p)!=0 {state["cursor"]=json!([p.x,p.y]);}
     }
-    true
+    Ok(state)
 }

@@ -30,7 +30,7 @@ const actionGroups = [
   {
     title: '日常活动与互动',
     items: [
-      ['招手', 'wave'], ['静坐品茶', 'sip-tea'], ['摇扇', 'fan'], ['执扇掩笑', 'shy-fan'],
+      ['结束当前姿态','stand'], ['发呆','look'], ['招手', 'wave'], ['静坐品茶', 'sip-tea'], ['摇扇', 'fan'], ['执扇掩笑', 'shy-fan'],
       ['起舞', 'dance'], ['冰花', 'frost'], ['喝茶', 'tea'], ['合手行礼', 'curtsy'],
       ['轻声鼓劲', 'gentle-cheer'], ['含笑期待', 'bright-expect'], ['轻轻挥别', 'gentle-wave'], ['刷短视频', 'scroll-phone'],
       ['逛社区', 'browse-forum'], ['看视频', 'watch-video'], ['敲字回复', 'type-comment'], ['写日记', 'write-diary'],
@@ -276,9 +276,10 @@ function switchPane(id, persist = true) {
   }
   if (target === 'companion') companion.load();
   if (target === 'chat') loadChatHistory();
+  if (target === 'data') loadCatalog();
   if (target === 'memory') loadMemories($('#memorySearch').value);
   if (target === 'plans' || target === 'data') loadOverview();
-  if (target === 'plans') { loadFrontierJournal(); loadRoutine(); }
+  if (target === 'plans') { loadDaily(); loadFrontierJournal(); loadRoutine(); }
 }
 
 $$('.sidebar-item').forEach(btn => {
@@ -296,6 +297,16 @@ function renderState(payload) {
     $('#chatLog').replaceChildren();
     closeSheet();
     $('#memoryList').replaceChildren();
+    $('#sheetBody').replaceChildren();
+    $('#unfinished').replaceChildren();
+    $('#catalogRows').replaceChildren();
+    $('#catalogQuery').value = '';
+    catalogPage = 0;
+    catalogTerm = '';
+    dailyEpoch++;
+    for(const key of ['postHosts','postInterests','postMuted','relationText','relationScene','relationPerspective']) $('#'+key).value='';
+    for(const key of ['postList','relationList','scheduleAdvice','dailyStatus']) $('#'+key).replaceChildren();
+    $('#autoRhythm').checked=$('#capturePosts').checked=false;
   }
   currentPayload = payload;
   const s = payload.settings;
@@ -309,6 +320,9 @@ function renderState(payload) {
     if (!$('#pane-plans').hidden) loadOverview();
   }
   buildLanguageOptions(rawLanguage);
+  $('#readingSpeed').value=String(s.readingSpeed||100);
+  $('#typingSpeed').value=String(s.typingSpeed||100);
+  $('#avoidMode').value=s.avoidMode||'off';
   $('#sleepSwitch').setAttribute('aria-checked', String(Boolean(payload.sleeping)));
 
   const figMode = s.figureMode || 'dafeiyu';
@@ -1037,7 +1051,7 @@ async function chooseVersion(action, id, save) {
   if (!rows.length) return openSheet({ title, desc:'暂无历史版本。' });
   openSheet({ title,
     desc:restore ? '保留当前记忆事件、撤回记录和自主状态。恢复不会切换或覆盖当前资料。' : '所选内容将保存为新版本，原记录仍会保留。',
-    bodyHtml:'<select id="versionChoice" class="select-field" aria-label="选择版本" style="max-width:100%"></select><div id="versionPreview" data-i18n-skip class="history-text" style="max-height:30vh;overflow:auto"></div>',
+    bodyHtml:'<select id="versionChoice" class="select-field" aria-label="选择版本" style="max-width:100%"></select><div id="versionPreview" class="history-text" style="max-height:30vh;overflow:auto"></div>',
     confirmText:restore ? '生成新档' : '恢复所选版本',
     onConfirm:async () => {
       if (profile !== currentPayload.profile) throw new Error('profile_changed');
@@ -1046,9 +1060,23 @@ async function chooseVersion(action, id, save) {
     },
   });
   const select = $('#versionChoice');
-  rows.forEach((row,i) => select.add(new Option(restore ? row : (i === 0 && !persona ? tr('当前') + ' · ' : '') + new Date(row.at).toLocaleString(), String(i))));
-  const preview = () => {
+  rows.forEach((row,i) => select.add(new Option(restore ? row : (i === 0 && !persona ? '当前 · ' : '') + new Date(row.at).toLocaleString(), String(i))));
+  let sequence=0;
+  const preview = async () => {
     const row = rows[select.selectedIndex];
+    if(restore){
+      const request=++sequence, text=$('#versionPreview'), ok=$('#sheetConfirm');
+      ok.disabled=true;
+      text.textContent='正在校验备份…';
+      try{
+        const x=await lifeSetting('preview',row);
+        if(request!==sequence||select!==$('#versionChoice')||currentPayload.profile!==profile)return;
+        const counts=b=>'消息 '+b.messages+' 条 · 成长 '+b.growth+' 项 · 关系 '+b.relations+' 项 · 订阅笔记 '+b.notes+' 条 · 未完成任务 '+b.tasks+' 项';
+        text.textContent='Memory 文档 '+x.documents+' 份\n'+(x.full?'备份时　'+counts(x)+'\n当前　'+counts(x.current)+'\n'+(x.alarms?'含闹钟。':'')+'恢复沿用当前撤回、明确修正和订阅设置与笔记。':'旧版仅包含 Memory，不含聊天、成长和作息。');
+        ok.disabled=false;
+      }catch{if(request===sequence)text.textContent='校验失败，请检查备份文件是否配对、完整且来自当前档案。';}
+      return;
+    }
     $('#versionPreview').textContent = restore ? '' : persona ? row.text : row.summary;
     $('#sheetConfirm').disabled = !restore && !persona && select.selectedIndex === 0;
   };
@@ -1087,17 +1115,26 @@ $('#editPersonaBtn').onclick = () => {
 
 $('#openDirBtn').onclick = () => invoke('open_data_dir').catch(() => {});
 
-$('#clearHistoryBtn').onclick = () => openSheet({
-  title: '清空当前对话历史？',
-  desc: '将永久清除 Aka 桌面对话的近期和全部历史记录。Coop 归档、长期记忆及其中的引文、打算会保留。',
-  confirmText: '清空历史',
-  destructive: true,
-  onConfirm: async () => {
-    await invoke('clear_history');
-    toggleHistory(false);
-    $('#chatLog').replaceChildren();
-  },
-});
+$('#clearHistoryBtn').onclick = async () => {
+  const profile=currentPayload.profile;
+  let revision;
+  try{({revision}=await invoke('get_chat_history'));}catch{return openSheet({title:'无法读取对话',desc:'请连接服务后重试。'});}
+  if(profile!==currentPayload.profile)return;
+  openSheet({
+    title:'清空当前对话历史？',
+    desc:'将删除聊天记录、未完成任务、成长偏好、共同回忆和从对话学到的关系。保留长期 Memory、手动关系、打算、归档及已有备份。',
+    bodyHtml:'<label><input id="saveBeforeClear" type="checkbox" checked> 先保存含聊天原文的明文备份，备份失败时取消清空</label>',
+    confirmText:'清空历史',destructive:true,
+    onConfirm:async()=>{
+      if(profile!==currentPayload.profile)throw Error('profile_changed');
+      const result=await invoke('clear_history',{profile,revision,backup:$('#saveBeforeClear').checked});
+      if(result.backup)$('#backupStatus').textContent='已保存清空前备份 · '+result.backup;
+      toggleHistory(false);
+      $('#chatLog').replaceChildren();
+      loadCompanion();loadDaily();
+    },
+  });
+};
 
 /* ---------- 0. 面板内对话与历史 ---------- */
 function stripPerceptionBlocks(raw) {
@@ -1290,6 +1327,7 @@ $('#historyToggle').onclick = () => {
 };
 
 async function loadChatHistory() {
+  loadUnfinished();
   const configured = Boolean(currentPayload?.configured);
   $('#chatOffline').hidden = configured;
   $('#chatShell').hidden = !configured;
@@ -1437,6 +1475,11 @@ $('#chatForm').onsubmit = async e => {
   const text = input.value.trim();
   if (!text) return;
 
+  if (!$('#unfinished').hidden && ['继续','接着说','继续上次的对话'].includes(text)) {
+    $('#unfinished button')?.click();
+    input.value='';
+    return;
+  }
   if (text.startsWith('/act ')) {
     const act = text.slice(5).trim();
     input.value = '';
@@ -1650,6 +1693,170 @@ function updateCompanionLanguage(){
   paneTitles.companion=$('#companionTitle').textContent=companion.language(uiLang);
   if(!$('#pane-companion').hidden){$('#paneTitle').textContent=paneTitles.companion;companion.load();}
 }
+let catalogPage=0, catalogTerm='', catalogVersion=0, recoveryVersion=0;
+function rowWithActions(title, note, actions) {
+  const row=document.createElement('div');
+  row.className='row';
+  const main=document.createElement('div');
+  main.className='row-main';
+  for (const [cls,value] of [['row-title',title],['row-sub',note]]) {
+    const line=document.createElement('div');
+    line.className=cls;
+    line.textContent=value;
+    main.append(line);
+  }
+  row.append(main);
+  for (const [label,run] of actions) {
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='btn btn--row-action';
+    button.textContent=label;
+    button.onclick=run;
+    row.append(button);
+  }
+  return row;
+}
+async function loadUnfinished() {
+  const profile=currentPayload?.profile, version=++recoveryVersion;
+  const list=$('#unfinished');
+  if (!currentPayload?.configured) { list.hidden=true; return; }
+  try {
+    const items=await lifeSetting('unfinished');
+    if(profile!==currentPayload.profile || version!==recoveryVersion) return;
+    list.hidden=!items.length;
+    list.replaceChildren(...items.map(item=>{
+      const step=item.step;
+      const detail=(step ? '上一步 '+step.tool+' · '+(step.ok===true?'已返回成功':step.ok===false?'已返回失败':'结果待核实') : '等待回复时连接中断')+
+        (item.attachments?' · 附件请重新选择':'')+'。继续时仅生成文字，不会重复执行操作。';
+      const review=()=> {
+        openSheet({title:'查看未完成的对话',desc:detail,bodyHtml:'<div id="documentPreview" class="history-text"></div>',confirmText:'继续对话',onConfirm:async()=>{
+          if (pendingChats || profile!==currentPayload.profile) throw Error('busy');
+          pendingChats++;
+          try {
+            const reply=await invoke('chat',{text:'请接着处理这条中断的消息。只根据已有信息回答，说明哪些操作仍需核实，不要假设已完成。',resumeId:item.id});
+            if(profile===currentPayload.profile) await invoke('pet_command',{kind:'say',value:reply}).catch(()=>{});
+          } finally {pendingChats--;loadChatHistory();}
+        }});
+        $('#documentPreview').textContent=item.text;
+      };
+      const discard=()=>openSheet({title:'放弃续接这条消息？',desc:'原话仍保存在聊天记录中。',confirmText:'放弃续接',onConfirm:async()=>{
+        if(profile!==currentPayload.profile) throw Error('profile_changed');
+        await lifeSetting('unfinished',item.id);
+        await loadUnfinished();
+      }});
+      return rowWithActions(item.text,'未完成 · '+new Date(item.at).toLocaleString(),[['查看并继续',review],['放弃',discard]]);
+    }));
+  } catch { if(version===recoveryVersion) list.hidden=true; }
+}
+const catalogRequest = opts => lifeSetting('workspace', JSON.stringify(opts));
+async function loadCatalog(page=catalogPage) {
+  const profile=currentPayload?.profile, version=++catalogVersion;
+  const list=$('#catalogRows'), count=$('#catalogCount');
+  list.replaceChildren();
+  $('#catalogPrev').disabled=$('#catalogNext').disabled=true;
+  if(!currentPayload?.configured) return;
+  count.textContent='正在查找…';
+  try {
+    const data=await catalogRequest({query:catalogTerm,offset:page*20});
+    if(profile!==currentPayload.profile || version!==catalogVersion) return;
+    catalogPage=page;
+    $('#catalogPrev').disabled=!page;
+    $('#catalogNext').disabled=(page+1)*20>=data.total;
+    count.textContent=data.total ? '共 '+data.total+' 项 · 第 '+(page+1)+' 页' : '当前档案中没有匹配的资料';
+    list.replaceChildren(...data.items.map(row=>{
+      const show=async (offset=0)=>{
+        const result=await catalogRequest({item:row.id,offset});
+        if(profile!==currentPayload.profile || version!==catalogVersion) return;
+        const doc=result.items[0];
+        if(!doc || data.revision!==result.revision){await loadCatalog(0);return;}
+        const target=({history:'chat',routine:'plans',memory:'data'})[doc.id];
+        openSheet({title:doc.title,desc:doc.kind+' · '+doc.source+(doc.updated?' · '+doc.updated:''),
+          bodyHtml:'<div id="documentPreview" class="history-text"></div><div id="docPages" class="history-tools"></div>',
+          confirmText:target?'前往查看':'完成',onConfirm:()=>{if(target){switchPane(target);if(target==='chat' && $('#historyPanel').hidden) $('#historyToggle').click();}}});
+        $('#documentPreview').textContent=doc.text || '通过 '+doc.tool+' 查询';
+        for (const [label,at] of [['上一段',offset-4000],['下一段',offset+4000]]) {
+          if(at<0 || (at>offset && !doc.more)) continue;
+          const button=document.createElement('button');
+          button.textContent=label;button.className='btn btn--secondary';
+          button.onclick=()=>show(at).catch(()=>closeSheet());
+          $('#docPages').append(button);
+        }
+      };
+      return rowWithActions(row.title,row.kind+' · '+row.source+(row.updated?' · '+row.updated:''),[['查看',()=>show().catch(()=>{count.textContent='暂时无法读取，请重新查找。';})]]);
+    }));
+  } catch {if(version===catalogVersion)count.textContent='目录读取失败，请重新查找。';}
+}
+$('#catalogForm').onsubmit=e=>{e.preventDefault();catalogTerm=$('#catalogQuery').value.trim();loadCatalog(0);};
+$('#catalogReset').onclick=()=>{catalogTerm=$('#catalogQuery').value='';loadCatalog(0);};
+$('#catalogPrev').onclick=()=>loadCatalog(catalogPage-1);
+$('#catalogNext').onclick=()=>loadCatalog(catalogPage+1);
+let dailyEpoch=0;
+for (const key of ['readingSpeed','typingSpeed','avoidMode']) {
+  $('#'+key).onchange=async event=>{
+    const value=event.target.value;
+    try{renderState(await invoke('update_settings',{patch:{[key]:key==='avoidMode'?value:Number(value)}}));}
+    catch{renderState(currentPayload);}
+  };
+}
+$('#yieldNow').onclick=()=>invoke('pet_command',{kind:'yield',value:true}).catch(()=>{});
+const kinds={nickname:'称呼',habit:'习惯',joke:'玩笑',shared:'共同经历',topic:'共同话题',opinion:'个人观点'};
+async function loadDaily(action={op:'get'}){
+  const profile=currentPayload?.profile, epoch=++dailyEpoch;
+  if(!currentPayload?.configured)return;
+  const status=$('#dailyStatus');
+  try{
+    const {preferences:p,advice,scheduled,manualUntil}=await lifeSetting('daily',JSON.stringify(action));
+    if(profile!==currentPayload.profile || epoch!==dailyEpoch)return;
+    const explain=v=>v.wake?v.wake+' 起床 · '+v.rest+' 休息（'+v.days+' 天）':'有效记录 '+v.days+' 天，暂不建议';
+    $('#scheduleAdvice').textContent=(p.declined?'已拒绝上次建议\n':'')+'工作日  '+explain(advice.weekday)+'\n周末  '+explain(advice.weekend)+'\n'+(scheduled?'正在按建议休息':p.auto?manualUntil>Date.now()/1000?'手动操作优先':'自动作息已开启':'仅提供建议');
+    $('#autoRhythm').checked=p.auto;
+    $('#minuteAdjust').value=p.adjust;
+    $('#capturePosts').checked=p.capture;
+    for(const k of ['hosts','interests','muted'])$('#post'+k[0].toUpperCase()+k.slice(1)).value=p[k].join('、');
+    $('#postList').replaceChildren(...p.posts.map(post=>rowWithActions(post.title,post.host+' · '+new Date(post.time).toLocaleDateString(),[
+      ['查看',()=>{openSheet({title:post.title,desc:post.excerpt,bodyHtml:'<div id="postLink" class="history-text"></div>',confirmText:'完成'});$('#postLink').textContent=post.url;}],
+      ['不感兴趣',()=>openSheet({title:'减少此类分享？',desc:'这篇文章命中的兴趣词会加入不感兴趣列表，可在阅读偏好中移除。',confirmText:'确认',onConfirm:()=>loadDaily({op:'dislike',id:post.id})})],
+      ['移除',()=>loadDaily({op:'remove',id:post.id})],
+    ])));
+    if(!p.posts.length)$('#postList').textContent='暂无匹配文章';
+    $('#relationList').replaceChildren(...p.relations.map(row=>{
+      const controls=[];
+      if(!row.active)controls.push(['启用',()=>loadDaily({op:'accept',id:row.id})]);
+      controls.push(['遗忘',()=>loadDaily({op:'stop',id:row.id})]);
+      controls.push(['纠正',()=>{
+        const opinion=row.kind==='opinion';
+        openSheet({title:'纠正'+kinds[row.kind],desc:'保存后按你的修改使用，原有的证据不再计入。',confirmText:'保存',
+          bodyHtml:'<label>内容<input class="text-field" id="correctLabel" maxlength="80"></label>'+
+            (opinion?'<label>大肥鱼的观点<input class="text-field" id="correctView" maxlength="160"></label>':'')+
+            '<label>适用场景<input class="text-field" id="correctScene" maxlength="100"></label>',
+          onConfirm:()=>{
+            if(profile!==currentPayload?.profile)return;
+            return loadDaily({op:'correct',id:row.id,kind:row.kind,label:$('#correctLabel').value,
+              scene:$('#correctScene').value,perspective:opinion?$('#correctView').value:''});
+          }});
+        $('#correctLabel').value=row.label;
+        $('#correctScene').value=row.scene;
+        if(opinion)$('#correctView').value=row.perspective;
+      }]);
+      const days=row.proof.length;
+      const basis=days?days+' 天原话'+(days>=3?' · 多次出现':''):'手动设置';
+      return rowWithActions(kinds[row.kind]+' · '+row.label,[row.active?'使用中':'待确认',row.scene,
+        row.perspective&&'大肥鱼的观点　'+row.perspective,basis,
+        ...row.proof.map(x=>x.day+'　'+x.quote)].filter(Boolean).join('\n'),controls);
+    }));
+    if(!p.relations.length)$('#relationList').textContent='暂无已启用的内容或待确认的建议';
+    if(action.op==='add')$('#relationPerspective').value=$('#relationText').value=$('#relationScene').value='';
+    status.textContent=action.op==='get'?'':'已保存';
+  }catch(e){
+    if(epoch===dailyEpoch)status.textContent=String(e).includes('check_sources')?'请开启浏览器权限，并填写完整域名和兴趣词。':'未完成，请检查输入或重新连接。';
+  }
+}
+$('#dailyRefresh').onclick=()=>loadDaily();
+$('#applyRhythm').onclick=()=>loadDaily({op:'schedule',auto:$('#autoRhythm').checked,adjust:Math.round(Number($('#minuteAdjust').value))});
+$('#declineRhythm').onclick=()=>loadDaily({op:'decline'});
+$('#saveSources').onclick=()=>loadDaily({op:'sources',capture:$('#capturePosts').checked,hosts:$('#postHosts').value,interests:$('#postInterests').value,muted:$('#postMuted').value});
+$('#relationKind').onchange=()=>{$('#relationOpinion').hidden=$('#relationKind').value!=='opinion';};
+$('#addRelation').onclick=()=>loadDaily({op:'add',perspective:$('#relationKind').value==='opinion'?$('#relationPerspective').value:'',kind:$('#relationKind').value,label:$('#relationText').value,scene:$('#relationScene').value});
 const initial = await invoke('get_settings');
 domI18n = startDomI18n(initial.settings?.uiLanguage || 'auto');
 uiLang = domI18n.locale;
@@ -1663,10 +1870,14 @@ try {
   await listen('settings-window-state', e => {
     syncWindowMaximized(Boolean(e.payload?.maximized));
   });
+  await listen('review-unfinished', () => switchPane('chat'));
+  await listen('recovery-status', () => { if (!$('#pane-chat').hidden) loadChatHistory(); });
   await listen('settings-changed', e => {
     const changed=currentPayload?.profile!==e.payload.profile;
     renderState(e.payload);
     if(changed && !$('#pane-companion').hidden)companion.load();
+    if(changed && !$('#pane-plans').hidden)loadDaily();
+    if (!$('#pane-data').hidden) loadCatalog();
     if (!$('#pane-plans').hidden) {
       loadOverview();
       loadFrontierJournal();

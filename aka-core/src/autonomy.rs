@@ -123,6 +123,9 @@ impl Policy {
                 time >= self.quiet_from || time < self.quiet_until
             }
     }
+    pub fn budget_exhausted(&self, now:LocalTime)->bool{
+        self.daily_budget==0 || (self.day==now.date_naive().to_string() && self.used>=self.daily_budget)
+    }
     pub fn charge(&mut self, now: LocalTime) -> bool {
         if self.blocked(now) {
             return false;

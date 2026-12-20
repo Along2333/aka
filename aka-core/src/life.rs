@@ -46,6 +46,9 @@ impl BootObservation {
         })
     }
 
+    pub fn observed_idle(&self,at:i64,now:i64)->bool{
+        at>=self.started && (0..90).contains(&(now-at))
+    }
     pub fn resume_rest(&self, d: &Dialogues) -> Result<(), &'static str> {
         let Some(last) = self.previous.filter(|last| *last < self.started) else {
             return Ok(());
@@ -206,6 +209,10 @@ impl Dialogues {
         let session = pending["session"].as_str().ok_or("invalid_share_receipt")?;
         let id = pending["id"].as_str().ok_or("invalid_share_receipt")?;
         let mut h = self.load(session)?;
+        let time=now.parse::<crate::notes::LocalTime>().map_err(|_|"invalid_share_receipt")?;
+        let mut state=crate::companion::State::load(self,session,time)?;
+        state.sent(time.timestamp());
+        let updated=serde_json::to_string(&state).map_err(|_|"companion_storage")?;
         let reply = pending["reply"]
             .as_str()
             .ok_or("invalid_share_receipt")?
@@ -236,6 +243,7 @@ impl Dialogues {
             reply,
         });
         crate::dialogue::save(&tx, session, &h, false)?;
+        db(tx.execute("INSERT OR REPLACE INTO companion(session,body) VALUES(?1,?2)",params![session,updated]))?;
         db(tx.execute(
             "UPDATE autonomy SET body=json_set(body,'$.ack',?1) WHERE id=1",
             [id],

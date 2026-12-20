@@ -74,6 +74,7 @@ impl Dialogues {
         text: &str,
         images: usize,
     ) -> Result<(), &'static str> {
+        let tx=self.0.unchecked_transaction().map_err(|_|ERR)?;
         let inserted = self
             .0
             .execute(
@@ -89,7 +90,9 @@ impl Dialogues {
                 return Err("source_already_recorded");
             }
         }
-        Ok(())
+        tx.execute("INSERT INTO unfinished(session,key,owner) VALUES(?1,?2,?3) ON CONFLICT(session,key) DO UPDATE SET owner=excluded.owner,step=NULL",
+            params![session,id,std::process::id()]).map_err(|_|ERR)?;
+        tx.commit().map_err(|_|ERR)
     }
 }
 

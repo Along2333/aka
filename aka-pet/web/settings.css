@@ -796,3 +796,31 @@ input[type="range"] { width: 136px; accent-color: var(--accent-fill); cursor: po
 #growthForm .footnote,#growthForm button{margin-inline:18px}
 #growthForm button{margin-top:12px}
 #growthStatus{color:var(--accent);margin-block:8px}
+.catalog-tools { padding: 10px 14px; }
+.catalog-tools input, #catalogCount { flex: 1; }
+.continuity-list { max-height: 260px; overflow: auto; }
+#unfinished { max-height: 128px; flex: none; }
+.continuity-list .row-title, .continuity-list .row-sub { overflow-wrap: anywhere; white-space: normal; }
+#unfinished .row-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#documentPreview { max-height: min(38vh, 320px); overflow: auto; }
+
+.daily-card summary { padding:12px 16px; cursor:pointer; font-weight:500; border-top:1px solid var(--separator); }
+.daily-card summary:hover { background:var(--fill-2); }
+.daily-body { display:grid; gap:12px; padding:4px 16px 14px; }
+.daily-body p, #dailyStatus { margin:0; font-size:12px; line-height:1.6; color:var(--secondary-label); }
+.daily-body label { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.daily-body .text-field { flex:1; min-width:120px; }
+#dailyStatus:not(:empty) { padding:10px 16px; }
+#scheduleAdvice { white-space:pre-line; }
+.daily-body .row { padding-inline:0; flex-wrap:wrap; }
+.daily-body .row-main { flex-basis:140px; }
+#pane-companion .row-sub,#growWeek{white-space:pre-line;overflow-wrap:anywhere}
+#pane-companion .row-title{overflow-wrap:anywhere}
+#pane-companion .row{flex-wrap:wrap}
+#pane-companion .row-main{min-width:min(240px,100%);flex:1}
+#growForm .daily-body label{display:flex;gap:12px;align-items:center;justify-content:flex-start;flex-wrap:wrap}
+#growForm [type=number]{width:130px}
+#growForm textarea{height:auto;width:100%;resize:vertical}
+#growSave{margin:14px 0 36px}
+#growWeek{line-height:1.8}
+#growStatus{font-size:13px}

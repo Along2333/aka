@@ -81,6 +81,7 @@ impl Client {
             command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         }
         let mut child = command
+            .env("AKA_MANAGED_HOST","1")
             .arg("--data-dir")
             .arg(directory)
             .stdin(Stdio::piped())
@@ -128,6 +129,8 @@ impl Client {
             activities,
         })
     }
+
+    pub fn exited(&mut self)->bool { matches!(self.child.try_wait(),Ok(Some(_))) }
 
     pub fn take_activities(&mut self) -> Vec<Value> {
         std::mem::take(&mut *self.activities.lock().unwrap())

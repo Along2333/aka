@@ -93,10 +93,14 @@ impl Dialogues {
         ) WITHOUT ROWID;"))?;
         db(crate::transcript::init(&tx))?;
         db(tx.commit())?;
-        db(conn.execute_batch("CREATE TABLE IF NOT EXISTS companion(session TEXT PRIMARY KEY,body TEXT NOT NULL)"))?;
         db(crate::routine::init(&conn))?;
+        db(crate::daily::init(&conn))?;
+        db(conn.execute_batch("CREATE TABLE IF NOT EXISTS companion(session TEXT PRIMARY KEY,body TEXT NOT NULL)"))?;
 
-        db(conn.execute_batch("CREATE TABLE IF NOT EXISTS paused_turns(
+        db(conn.execute_batch("CREATE TABLE IF NOT EXISTS unfinished(
+            session TEXT NOT NULL, key TEXT NOT NULL, owner INTEGER NOT NULL, step TEXT,
+            PRIMARY KEY(session,key));
+            CREATE TABLE IF NOT EXISTS paused_turns(
             session TEXT NOT NULL, body TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS paused_session ON paused_turns(session);"))?;
         Ok(Self(conn))
@@ -224,9 +228,17 @@ pub fn save(
     if changed == 0 {
         return Err("session_conflict");
     }
-    if history.turns.is_empty(){
+    let unfinished = if attached { "recent.unfinished" } else { "unfinished" };
+    if history.turns.is_empty() {
+        db(conn.execute(&format!("DELETE FROM {unfinished} WHERE session=?1"),[session]))?;
         let coach=if attached {"recent.companion"}else{"companion"};
         db(conn.execute(&format!("UPDATE {coach} SET body=json_set(body,'$.rows',json('[]')) WHERE session=?1"),[session]))?;
+        let prefs=if attached {"recent.daily_preferences"}else{"daily_preferences"};
+        db(conn.execute(&format!("UPDATE {prefs} SET body=json_set(body,'$.relations',json(coalesce((SELECT json_group_array(json(value)) FROM json_each(body,'$.relations') WHERE json_array_length(value,'$.proof')=0),'[]'))) WHERE session=?1"),[session]))?;
+    } else {
+        for m in history.messages.iter().filter(|m|m.role=="user") {
+            db(conn.execute(&format!("DELETE FROM {unfinished} WHERE session=?1 AND key=?2"),params![session,m.id]))?;
+        }
     }
     db(crate::transcript::write(conn, attached, session, &history.messages, history.turns.last()))?;
     if history.turns.is_empty() && db(conn.table_exists(None,"life_share"))? {
