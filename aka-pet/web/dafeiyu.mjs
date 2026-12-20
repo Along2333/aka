@@ -14,6 +14,13 @@ const eye = (side, x, dir) => `
   </g>`;
 const drawing = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 360" fill="transparent">
  <ellipse id="shadow" cx="151" cy="346" rx="83" ry="9" fill="#233374" opacity=".16"/>
+ <g id="berth" stroke="#31476c" stroke-width="4" stroke-linejoin="round">
+  <rect x="15" y="230" width="288" height="113" rx="21" fill="#50759f"/>
+  <path d="M18 322V165Q18 144 36 144Q52 144 52 165V322Z" fill="#88c8ea"/>
+  <circle cx="35" cy="148" r="14" fill="#ffe4a7"/>
+  <rect x="23" y="243" width="276" height="80" rx="25" fill="#d8ebfb"/>
+  <rect x="22" y="176" width="137" height="101" rx="32" transform="rotate(-12 91 225)" fill="#fffaf3"/>
+ </g>
  <g id="root">
   <g id="tail">
    ${sprite('tail', 161, 183, 146)}
@@ -42,6 +49,13 @@ const drawing = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 360" f
   <path id="heart" fill="#ff759f" stroke="#fff" stroke-width="3" d="M0 18C-38-5-11-25 0-10C11-25 38-5 0 18Z"/>
   <g id="sleep" stroke-linejoin="round" stroke="#fff" stroke-width="5" paint-order="stroke" font-family="sans-serif" font-weight="900" fill="#5986e0"><text font-size="23">z</text><text x="15" y="-14" font-size="30">Z</text></g>
   <path id="star" d="M0-20Q3-2 15 0Q3 2 0 20Q-3 2-15 0Q-3-2 0-20" fill="#ffce58" stroke="#fff" stroke-width="2"/>
+ </g>
+ <g id="quilt" stroke="#304c78" stroke-width="4" stroke-linejoin="round">
+  <path d="M129 303Q158 260 166 216Q255 195 293 241Q307 265 298 315H135Z" fill="#6caee4"/>
+  <path d="M148 302Q182 249 184 215Q186 203 172 201Q159 201 158 213Q151 256 122 295Z" fill="#f1fbff"/>
+  <path d="M227 236Q227 263 252 260A20 20 0 1 1 227 236M273 252l4 9 10 3-10 4-4 10-4-10-10-4 10-3Z" fill="#ffedb9" stroke="none"/>
+  <path d="M16 305Q67 292 142 306T303 303V335H16Z" fill="#6286b4"/>
+  <path d="M24 336V347H47V336M270 336V347H293V336" fill="#42638d"/>
  </g>
 </svg>`;
 
@@ -96,6 +110,12 @@ export function mount(container) {
       const tilt = p.tilt + 6*sway - 5*ponder + 9*act('dizzy')*Math.sin(t*9);
       const height = p.height + 5*Math.abs(step) + 6*Math.abs(sway) + act('surprised')*9;
       pivot('root',148,342,roll - drag + facing*3 + 2*step,1+p.squash*.025,1-p.squash*.04-.055*p.sleep,0,-height);
+      show('berth',p.sleep);
+      show('quilt',p.sleep);
+      if (p.asleep) {
+        const breath = 1.5*Math.sin(t*1.9);
+        set('root','transform', 'translate(108 '+n(209+breath)+') rotate(-73) scale(.68) translate(-148 -143)');
+      }
       pivot('shadow',151,346,0,1-height*.006,1);
       show('shadow',.16-height*.003);
       pivot('tail',204,296,p.tail*.52+step*7+drag+4*sway,1,1,0,bob*.4);

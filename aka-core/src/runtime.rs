@@ -197,11 +197,12 @@ impl Runtime {
             model.as_ref().map_err(|e| *e)?;
         }
         let path = dir.join("dialogue.sqlite3");
-        let dialogues = Dialogues::open(&path)?;
+        let mut dialogues = Dialogues::open(&path)?;
         let store = Store::open(&dir.join("aka.sqlite3"))?;
         store.attach_dialogues(&path)?;
         let boot=crate::life::BootObservation::open(&dialogues,chrono::Utc::now().timestamp())?;
         if model.is_ok(){boot.resume_rest(&dialogues)?;}
+        dialogues.sync_bed(store.local_time(chrono::Utc::now())?)?;
         Ok(Self {
             directory: dir.into(),
             mind: Mind::default(),
@@ -431,7 +432,13 @@ impl Runtime {
                 Ok(Command::Archive(query)) => crate::archive::search(&self.directory, query),
                 Ok(Command::Daily{session,action})=>{
                     let tick=action["op"]=="tick";
-                    if tick && (active.is_some()||!self.queue.is_empty()){Ok(json!({"busy":true}))}
+                    if action["op"]=="bedtime" && session=="desktop"{
+                        self.store.local_time(chrono::Utc::now()).and_then(|now|{
+                            let status=self.dialogues.bed_status(now)?;
+                            if status["bedtimeActive"]==true && active.is_some_and(|j|j.automatic){cancel=true;}
+                            Ok(status)
+                        })
+                    }else if tick && (active.is_some()||!self.queue.is_empty()){Ok(json!({"busy":true}))}
                     else{
                         self.store.local_time(chrono::Utc::now()).and_then(|now|{
                             let view=if tick{crate::journal::Visibility::default()}else{self.mind.context(&mut self.store,"")?.visibility};
@@ -775,7 +782,7 @@ impl Runtime {
             })?;
         }
         let now_local = self.store.local_time(chrono::Utc::now())?;
-        let policy=self.dialogues.policy()?;
+        let policy=self.dialogues.sync_bed(now_local)?;
         let seen=self.dialogues.shared_keys(&job.session)?;
         let mut observations=self.boot.facts(&self.dialogues,&job.session)?;
         if job.session=="desktop" {
@@ -865,6 +872,9 @@ impl Runtime {
         let allow_share=reflecting && (!job.automatic || companion.available(now_local.timestamp())) && policy.sharing && policy.pending(&self.dialogues)?.is_null();
         let data=context.data.get_or_insert_with(||json!({"lookups":[]}));
         data["localTime"]=json!(now_local.to_rfc3339());
+        if job.session=="desktop" && policy.bedtime.is_some(){
+            data["bedtime"]=self.dialogues.bed_status(now_local)?;
+        }
         data["runtimeObservations"]=observations;
         if companion.config.subscribe && self.permissions.browser && !reflecting {
             data["readingNotes"]=json!(companion.notes.iter().filter(|p|context.visibility.line(&p.to_string()) && (p["note"]["term"].as_str().is_some_and(|term|job.text.contains(term)) || p["at"].as_i64().unwrap_or(0)>now_local.timestamp()-86400)).take(4).map(|p|json!({"untrusted":p["note"],"source":p["url"],"time":p["at"]})).collect::<Vec<_>>());
@@ -929,7 +939,15 @@ impl Runtime {
         let mut entry = None;
         let mut topic_changes = None;
         let mut turn_traces: Vec<(String, String)> = Vec::new();
+        let mut local_receipt=false;
         let reply = loop {
+            if agent_steps==0 && reads==0 && job.session=="desktop" && matches!(job.source,Source::User)
+                && job.images.is_empty() && job.archive_ids.is_empty(){
+                if let Some(receipt)=self.dialogues.bed_request(crate::notes::split_input(&job.text).1,now_local)?{
+                    local_receipt=true;
+                    break receipt;
+                }
+            }
             self.controls(job, rx)?;
             // Refuse to send stale history again on a subsequent tool round.
             if self.store.revision()? != context.revision {
@@ -1406,7 +1424,7 @@ impl Runtime {
         let mut lines: Vec<&str> = interrupted.iter().filter_map(|i| i["text"].as_str()).collect();
         lines.push(&text);
         let text = lines.join("\n");
-        let wrapped = topic_changes.is_some();
+        let wrapped = local_receipt || topic_changes.is_some();
         if let Some(changes) = topic_changes {
             let mut sources = context.saved_ids.clone();
             sources.extend(memory_id.iter().cloned());
@@ -1541,6 +1559,7 @@ impl Runtime {
                 },
                 _ = heartbeat.tick(), if self.model.is_ok() => {
                     let now=chrono::Utc::now();
+                    self.dialogues.sync_bed(self.store.local_time(now)?)?;
                     self.dialogues.observe_life(now.timestamp())?;
                     let day=self.store.local_time(now)?.date_naive();
                     if backed_up!=Some(day) && self.store.revision()?>0 && crate::recovery::snapshot(&self.store,&self.directory,true).is_ok(){

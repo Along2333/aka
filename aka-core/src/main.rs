@@ -2,6 +2,7 @@ mod agent;
 mod alarms;
 mod archive;
 mod autonomy;
+mod bedtime;
 mod companion;
 mod reading;
 mod dialogue;

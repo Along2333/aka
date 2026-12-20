@@ -6,6 +6,12 @@
 
 Upgrading replaces the built-in figure with Dafeiyu. Imported figures and saved personas stay in place. To switch an existing profile, choose Dafeiyu under **Persona & Data**.
 
+## Bedtime and automatic paging
+
+With Core connected, send `/sleep 23:30 08:00` in desktop chat. Check the local dates and times in the confirmation. Each profile holds one interval. A new booking replaces the previous one. Use `/sleep` to check it or `/sleep cancel` to cancel or wake early.
+
+Reopening Aka during the interval restores sleep. Expired intervals are skipped. A booking does not launch a closed app. Chat, taps and reminders leave scheduled sleep in place. The bed and quilt belong to the built-in figure. Long replies advance automatically. Hover to pause and move away to continue.
+
 ## Companionship & growth
 
 Open **Companionship & growth** to review personal preferences, shared memories, projects, reading notes and the past seven days. Explicit choices take effect immediately. Repeated inferred interests, style and habits need evidence from three different days. Removing a preference stops learning that topic. Clearing chat removes the associated preferences and shared memories.

@@ -863,7 +863,7 @@ async fn update_plan(
 }
 
 #[tauri::command]
-async fn life_settings(state: tauri::State<'_, AppState>, action: String, value: Option<String>) -> Result<Value, String> {
+async fn life_settings(app: AppHandle,state: tauri::State<'_, AppState>, action: String, value: Option<String>) -> Result<Value, String> {
     let command = match action.as_str() {
         "daily" => {
             let mut action: Value = serde_json::from_str(value.as_deref().unwrap_or("{}")).map_err(|_|"invalid_query")?;
@@ -879,10 +879,23 @@ async fn life_settings(state: tauri::State<'_, AppState>, action: String, value:
         _ => return Err("unknown_action".into()),
     };
     let client = state.core.lock().unwrap().clone().ok_or_else(||"offline".to_owned())?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let current=client.clone();
+    let sync=action=="daily" && matches!(command["action"]["op"].as_str(),Some("bedtime"));
+    let reply=tauri::async_runtime::spawn_blocking(move || {
         let mut core = client.lock().map_err(|_|"core_busy".to_owned())?;
         core.call(command)
-    }).await.map_err(|_|"worker".to_owned())?
+    }).await.map_err(|_|"worker".to_owned())??;
+    if !state.core.lock().unwrap().as_ref().is_some_and(|v|Arc::ptr_eq(v,&current)){return Err("profile_changed".into())}
+    if sync {
+        if let Some(sleeping)=reply["sleeping"].as_bool(){
+            let mut info=state.info.lock().unwrap();
+            if info.sleeping!=sleeping{
+                info.sleeping=sleeping;
+                let _=app.emit("pet-state",json!({"sleeping":sleeping}));
+            }
+        }
+    }
+    Ok(reply)
 }
 
 #[tauri::command]
@@ -1314,6 +1327,7 @@ async fn chat(
         let _ = app.emit("chat-running", json!({"epoch":epoch,"busy":false}));
     }
     let reply = reply?;
+    let _ = app.emit("bedtime-changed", ());
     let _ = app.emit("chat-updated", json!({ "updated": true }));
     Ok(reply)
 }

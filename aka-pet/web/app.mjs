@@ -196,7 +196,6 @@ function startWebVoice(autoSendOnEnd = false) {
 
 async function startNativeVoice(fromHotkey = false) {
   if (nativeRecording) return;
-  if (!motion.awake) sleep(false);
   clearSpeech();
   clearIdleHold();
   nativeRecording = true;
@@ -449,7 +448,7 @@ function moveWindowAsync(x, y) {
 async function startTaskbarMove(target, gait = 'walk') {
   if (ragdoll || press || !motion.awake) return;
   const sp = await invoke('get_spatial_state').catch(() => null);
-  if (!sp) return;
+  if (!sp || !motion.awake || press || ragdoll) return;
   const span = Math.max(1, sp.maxX - sp.minX);
   let targetWinX;
   if (target === 'left') targetWinX = sp.minX + span * 0.14;
@@ -791,6 +790,10 @@ function applySettings(payload) {
   if (!payload) return;
   if (typeof payload.configured === 'boolean') configured = payload.configured;
   if (typeof payload.profile === 'string') {
+    if (profile !== payload.profile) {
+      bedtimeActive = false;
+      restSerial++;
+    }
     profile = payload.profile;
     if (typeof payload.sleeping === 'boolean') sleep(payload.sleeping, false);
     listenForReflections(payload.autonomySeconds);
@@ -846,13 +849,39 @@ function applySettings(payload) {
   }
 }
 
+let bedtimeActive = false, restSerial = 0, checkingRest = false;
+async function checkBedtime() {
+  if (checkingRest || !profile) return;
+  const id = restSerial;
+  checkingRest = true;
+  try {
+    const result = await invoke('life_settings', {action:'daily', value:JSON.stringify({op:'bedtime'})});
+    if (id !== restSerial || typeof result?.sleeping !== 'boolean') return;
+    bedtimeActive = Boolean(result.bedtimeActive);
+    sleep(result.sleeping, false);
+  } catch {} finally { checkingRest = false; }
+}
+
 function sleep(value, notify = true) {
-  if (value === motion.awake) motion.sleep(value);
+  if (notify && bedtimeActive && value) return;
+  if (notify) {
+    restSerial++;
+    if (!value) bedtimeActive = false;
+  }
+  if (value === motion.awake) {
+    if (value) {
+      stopWalk();
+      clearIdleHold();
+      if (motion.held) motion.grab(false);
+    }
+    motion.sleep(value);
+    if (!value) restoreAmbientActivity();
+  }
   if (notify) invoke('sync_pet_state', { sleeping: !motion.awake }).catch(() => {});
 }
 
 function action(kind) {
-  if (!motion.awake) sleep(false);
+  if (!motion.awake) return;
   motion.play(kind);
 }
 
@@ -877,8 +906,7 @@ function showPetAsk({ id, question, options }) {
   clearSpeech();
   clearAsk(true);
   activeAsk = { id, question, options };
-  if (!motion.awake) sleep(false);
-  motion.play('curious', 1.4);
+  if (motion.awake) motion.play('curious', 1.4);
   renderReply(question);
   const box = $('#ask-options');
   if (box) {
@@ -917,7 +945,7 @@ function startAlarmPolling() {
       if (due.length > 0) {
         const first = due[0];
         await invoke('poll_alarms', { ack: first.id }).catch(() => {});
-        if (!motion.awake) sleep(false);
+        if (!motion.awake && !bedtimeActive) sleep(false);
         speak(`[wave] 提醒时间到啦：${first.label}`);
       }
     } catch {} finally {
@@ -962,14 +990,9 @@ function scheduleBubbleHide(ms) {
       playSpeechBeat(speechState.index + 1);
       return;
     }
-    const sleepAfter = Boolean(speechState?.sleepAfter);
     clearSpeech();
     $('#bubble').hidden = true;
-    if (sleepAfter) {
-      sleep(true, true);
-    } else {
-      restoreAmbientActivity();
-    }
+    if (motion.awake) restoreAmbientActivity();
   }, ms);
 }
 
@@ -991,10 +1014,6 @@ function finishCurrentBeat() {
   speechState.done = true;
   renderReply(beat.text);
   const isLast = speechState.index >= speechState.beats.length - 1;
-  if (isLast && speechState.sleepAfter) {
-    speechState.sleepAfter = false;
-    sleep(true, true);
-  }
   if (!bubbleHover) scheduleBubbleHide(beatHoldMs(beat.text, isLast));
 }
 
@@ -1017,10 +1036,12 @@ function playSpeechBeat(index) {
   const total = speechState.beats.length;
   $('#bubble').classList.toggle('has-more', total > 1);
 
-  if (!motion.awake) sleep(false);
-  if (beat.act) actor.perform?.(beat.act, v => sleep(v, true));
-  motion.play(beat.mood, Math.min(6, 0.55 + beat.text.length * 0.085));
-  if (beat.move) startTaskbarMove(beat.move.target, beat.move.gait);
+  if (!bedtimeActive && ['wake','wake-up','起床','醒来'].includes(beat.act)) sleep(false);
+  if (motion.awake) {
+    if (beat.act) actor.perform?.(beat.act, v => sleep(v, true));
+    motion.play(beat.mood, Math.min(6, 0.55 + beat.text.length * 0.085));
+    if (beat.move) startTaskbarMove(beat.move.target, beat.move.gait);
+  }
 
   $('#reply').textContent = '';
   $('#reply').scrollTop = 0;
@@ -1055,19 +1076,17 @@ function speak(rawText) {
   clearSpeech();
   clearAsk(false);
   const beats = speechBeats(rawText);
+  const sleepActs = new Set(['sleep','bed','go-to-bed','上床','上床睡觉','睡觉','睡眠','打盹']);
+  const solo = /^\s*\[act:([^\]]+)\]\s*$/i.exec(rawText);
+  if (sleepActs.has(solo?.[1].trim().toLowerCase()) || beats.some(b => sleepActs.has(b.act?.trim().toLowerCase()))) {
+    sleep(true);
+    for (const beat of beats) { delete beat.act; delete beat.move; }
+  }
   if (!beats.length) {
     $('#bubble').hidden = true;
     return;
   }
-  const isSleepAct = a => typeof a === 'string' && ['sleep', '睡觉', '打盹'].includes(a.trim().toLowerCase());
-  let sleepAfter = false;
-  for (const b of beats) {
-    if (isSleepAct(b.act)) {
-      sleepAfter = true;
-      delete b.act;
-    }
-  }
-  speechState = { beats, index: 0, shown: 0, done: false, sleepAfter };
+  speechState = { beats, index: 0, shown: 0, done: false };
   playSpeechBeat(0);
 }
 
@@ -1223,7 +1242,7 @@ composer.onsubmit = async e => {
   renderComposerImages();
   fold();
   clearIdleHold();
-  if (!actor.setActivity?.('ponder') && !actor.perform?.('ponder', v => sleep(v, true))) {
+  if (motion.awake && !actor.setActivity?.('ponder') && !actor.perform?.('ponder', v => sleep(v, true))) {
     action('curious');
   }
   setThinkingCloud(true);
@@ -1284,6 +1303,7 @@ function track(x, y) {
     press.moved = true;
     stopWalk();
     stopRagdoll();
+    if (bedtimeActive) return;
     if (!motion.awake) sleep(false);
     motion.grab(true);
   }
@@ -1297,6 +1317,7 @@ function end(click) {
   press = null;
   actor.setDragVelocity?.(0, 0);
   if (motion.held) motion.grab(false);
+  if (bedtimeActive) return;
   if (moved) {
     startRagdollDrop();
     return;
@@ -1381,7 +1402,12 @@ startAlarmPolling();
 pointer();
 
 try {
-  await listen('settings-changed', e => applySettings(e.payload));
+  await listen('settings-changed', e => { applySettings(e.payload); checkBedtime(); });
+  await listen('bedtime-changed', checkBedtime);
+  await checkBedtime();
+  const restTimer = setInterval(checkBedtime, 5000);
+  window.addEventListener('pagehide', () => clearInterval(restTimer), {once:true});
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkBedtime(); });
   await listen('autonomy-changed', e => listenForReflections(e.payload));
   await listen('settings-visibility', e => {
     $('#settings').setAttribute('aria-pressed', String(Boolean(e.payload)));
@@ -1453,8 +1479,7 @@ try {
     if (chatRunning) {
       clearSpeech();
       clearIdleHold();
-      if (!motion.awake) sleep(false);
-      actor.setActivity?.('ponder');
+      if (motion.awake) actor.setActivity?.('ponder');
     } else {
       restoreAmbientActivity();
     }
@@ -1466,10 +1491,9 @@ try {
       sleep(Boolean(value));
     } else if (kind === 'thinking') {
       if (value === 'start') {
-        if (!motion.awake) sleep(false);
         clearIdleHold();
         motion.busy = true;
-        if (!actor.setActivity?.('ponder') && !actor.perform?.('ponder', v => sleep(v, true))) {
+        if (motion.awake && !actor.setActivity?.('ponder') && !actor.perform?.('ponder', v => sleep(v, true))) {
           action('curious');
         }
         setThinkingCloud(true);

@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {mkdirSync,mkdtempSync,rmSync} from 'node:fs';
+import {resolve,join} from 'node:path';
+import {openCore} from '../hosts/electron.cjs';
+
+test('desktop interjection persists a one-off bedtime across Core restart without a model',async t=>{
+  const root=resolve(import.meta.dirname,'../../scratch');
+  mkdirSync(root,{recursive:true});
+  const dir=mkdtempSync(join(root,'bedtime-'));
+  const exe=process.env.AKA_TEST_CORE_EXE||join(process.env.CARGO_TARGET_DIR||resolve(import.meta.dirname,'../target'),'debug',process.platform==='win32'?'aka-core.exe':'aka-core');
+  const start=()=>openCore(exe,dir,{url:'http://127.0.0.1:1/chat/completions',name:'fixture'});
+  let c=start();
+  t.after(async()=>{await c.close();rmSync(dir,{recursive:true,force:true,maxRetries:2})});
+  const session='desktop';
+  const ask=async text=>(await c.call({op:'interject',session,text:'[空间与体感感知: test]\n'+text})).reply;
+  const status=()=>c.call({op:'daily',session,action:{op:'bedtime'}});
+  const now=Date.now();
+  const clock=h=>new Date(now+h*3600000).toTimeString().slice(0,5);
+  assert.match(await ask('/sleep '+clock(-1)+' '+clock(1)),/已进入睡眠时段/);
+  assert.equal((await status()).bedtimeActive,true);
+  await c.close();c=start();
+  assert.equal((await status()).sleeping,true);
+  assert.match(await ask('/sleep'),/正在床上休息/);
+  assert.match(await ask('起床'),/已结束/);
+  assert.equal((await status()).sleeping,false);
+  await ask('/sleep 23:30 08:00');
+  await ask('/sleep cancel');
+  assert.equal((await status()).bedtime,null);
+});
