@@ -82,6 +82,7 @@ if ($LASTEXITCODE) { throw 'Node tests failed' }
 New-Item -ItemType Directory -Force target/portable | Out-Null
 Copy-Item target/release/aka-pet.exe target/portable/Aka.exe
 Copy-Item target/release/aka-core.exe,target/release/WebView2Loader.dll,aka-pet/Start-Aka.ps1 target/portable/
+Copy-Item LICENSE,THIRD_PARTY_LICENSES.md,README.md,README_zh.md target/portable/
 Start-Process ./target/portable/Aka.exe
 ```
 

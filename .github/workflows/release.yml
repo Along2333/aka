@@ -56,8 +56,16 @@ jobs:
           Copy-Item -LiteralPath $loader -Destination dist/Aka/WebView2Loader.dll
           Copy-Item aka-pet/Start-Aka.ps1 dist/Aka/Start-Aka.ps1
           Copy-Item aka-pet/Recover-Memory.ps1 dist/Aka/Recover-Memory.ps1
-          Copy-Item LICENSE,README.md,README_zh.md dist/Aka/
+          Copy-Item LICENSE,THIRD_PARTY_LICENSES.md,README.md,README_zh.md dist/Aka/
           Compress-Archive -Path dist/Aka/* -DestinationPath dist/Aka-windows-x64.zip -Force
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path dist/Aka-windows-x64.zip).Path)
+          try {
+            foreach ($name in 'LICENSE', 'THIRD_PARTY_LICENSES.md') {
+              if (!$archive.GetEntry($name).Length) { throw "Missing or empty license file in ZIP: $name" }
+            }
+          } finally {
+            $archive.Dispose()
+          }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
