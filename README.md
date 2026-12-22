@@ -1,69 +1,48 @@
-# Aka · Standalone AI Desktop Companion
+# Aka
 
-[简体中文](README_zh.md) · [v0.5.0 release notes](docs/releases/v0.5.0.md)
+**A lightweight, local-first AI desktop companion built with Rust, Tauri, and SQLite.**
 
-**Aka** is a lightweight standalone desktop companion built with Rust, Tauri, and SQLite, featuring **Dafeiyu**, a blue-haired whale girl, as the default companion. A Windows x64 build is provided; the source also contains macOS/Linux screen-capture, desktop-sensing, and CUA backends. Extract into any writable folder and run `Aka.exe` to use the desktop pet and settings panel offline; connect any OpenAI-compatible Chat Completions API to enable conversation, long-term memory, optional tools, and **UECA Frontier** continuous self-growth.
+[简体中文](README_zh.md) · [Releases](../../releases) · [v0.5.0 Release Notes](docs/releases/v0.5.0.md) · [UECA Frontier Architecture](docs/UECA-Frontier.md)
 
-Upgrading replaces the built-in figure with Dafeiyu. Imported figures and saved personas stay in place. To switch an existing profile, choose Dafeiyu under **Persona & Data**.
+![Rust](https://img.shields.io/badge/Rust-Core-orange) ![Tauri 2](https://img.shields.io/badge/Tauri-2-blue) ![SQLite](https://img.shields.io/badge/SQLite-Local--First-003B57) ![Windows x64](https://img.shields.io/badge/Windows%20x64-Portable-0078D6) ![11 Languages](https://img.shields.io/badge/UI-11%20Languages-2ea44f)
 
-## Bedtime and automatic paging
+**Aka** runs as a standalone portable app on Windows x64 (with macOS/Linux screen-capture, desktop-sensing, and CUA backends in source) and ships with **Dafeiyu** (a blue-haired whale girl) as the default companion. Extract and run `Aka.exe` to interact with the desktop pet offline; connect any OpenAI-compatible Chat Completions API to unlock conversation, auditable long-term memory, opt-in desktop tools, and **UECA Frontier** continuous self-growth.
 
-With Core connected, send `/sleep 23:30 08:00` in desktop chat. Check the local dates and times in the confirmation. Each profile holds one interval. A new booking replaces the previous one. Use `/sleep` to check it or `/sleep cancel` to cancel or wake early.
+---
 
-Reopening Aka during the interval restores sleep. Expired intervals are skipped. A booking does not launch a closed app. Chat, taps and reminders leave scheduled sleep in place. The bed and quilt belong to the built-in figure. Long replies advance automatically. Hover to pause and move away to continue.
+## Why Aka
 
-## Companionship & growth
-
-Open **Companionship & growth** to review personal preferences, shared memories, projects, reading notes and the past seven days. Explicit choices take effect immediately. Repeated inferred interests, style and habits need evidence from three different days. Removing a preference stops learning that topic. Clearing chat removes the associated preferences and shared memories.
-
-Automatic thinking has a separate request and token allowance (15 requests and 250,000 tokens per day by default). Usage is estimated when the service does not report it. The optional background model uses the current endpoint. Adaptive mode delivers up to five spontaneous messages per day and extends the interval after unanswered messages. Quiet mode leaves scheduled alarms and direct chat available.
-
-Public subscriptions are off by default. They require browser permission, automatic thinking and explicit HTTPS URLs without query strings. Only public static text or the first feed entry is read. No sign-in, redirects or script execution. With learning enabled, excerpts are sent to the configured model. Disabling subscriptions clears subscription notes. Keep the whole local-data folder when upgrading. Older single-file snapshots contain Memory only.
-
-### Evidence, reading and backups
-
-- Preview paired Memory and dialogue backups. Restore to a separate directory. Clearing chat offers a backup by default. Protect these unencrypted files.
-- Search quotes and contexts, review dated evidence, withdraw individual sources and correct inferred preferences.
-- Resume local reading and see excerpts and progress. Offline time does not count as activity.
-- Prioritize or mute topics. Proactive messages wait during input, full-screen use and rest. Delivery is deduplicated across restarts.
-- Inspect sources, context and conflicting meanings. Label original sources with an approved URL and publisher separated by a vertical bar. Reposts do not count as independent support. Automated checks can misclassify sources.
-- Confirm, correct and forget nicknames, shared topics, experiences, jokes, habits and opinions. Opinions stay separate from user quotes.
-
-Also includes profile search, routine controls, interrupted chat recovery, crash recovery, reading speed and desktop avoidance. Some new controls and messages are in Simplified Chinese only.
-
-## Features
-
-- **Offline-Ready Desktop Pet & Physics**: Built-in layered whale girl (`web/dafeiyu.mjs`) with taskbar roaming, cursor gaze tracking, drag pendulum lag, throw/bounce physics, sleep posture, and multi-resolution app icon.
-- **UECA Frontier Continuous Self & Memory** (activates automatically for both the default Aka persona and custom personas once a model is connected):
-  - SQLite-authoritative state for cross-session dialogue, searchable/correctable/retractable long-term memories, and persistent reminders;
-  - Continuous affect field (valence/arousal/energy), evolving self-model and independent viewpoints, time-scoped user boundaries, semantic lesson revision and hard forget, personal projects, and curiosity seeds;
-  - Autonomous idle reflection, recall, interest evolution, and private journaling even with all external tools disabled (see [docs/UECA-Frontier.md](docs/UECA-Frontier.md)).
-- **Natural Desktop Conversation**:
-  - Auto-segmented speech bubbles, head-floating thought bubbles while thinking, and a compact auto-wrapping composer that folds after sending;
-  - 24 built-in inline chat stickers plus hot-reloaded custom stickers from `local-data/stickers/`;
-  - Clipboard image paste (`Ctrl+V`) for vision models, voice input, and structured option cards (`pet_ask`).
-- **11-Language UI & Seed Personas**:
-  - Simplified Chinese, Traditional Chinese, English, Japanese, Korean, French, German, Latin American Spanish, Brazilian Portuguese, Italian, and Russian; follows the system locale by default and can be changed under **Desktop Pet & Appearance → Language**;
-  - Three multilingual seed personas — Dafeiyu, Winter, and Whale — can be applied in **Persona & Data** and edited afterwards.
+- **Lightweight & Portable**: Rust core + Tauri 2 shell + SQLite. No Electron bloat, no cloud account, no installer required — unzip to any writable folder and run `Aka.exe`.
+- **Model-Agnostic & Offline-Capable**: Works offline as an interactive desktop pet, or connects to any OpenAI-compatible Chat Completions endpoint (cloud or local loopback).
+- **Auditable Long-Term Memory & Continuous Growth ([UECA Frontier](docs/UECA-Frontier.md))**:
+  - SQLite-authoritative storage for cross-session dialogue, long-term memories, personal projects, and reminders;
+  - Continuous affect field (valence, arousal, energy), evolving viewpoints, and autonomous idle reflection even with all external tools off;
+  - Every inferred preference and memory can be inspected with dated evidence, corrected, retracted, or permanently forgotten, with verified snapshot backups.
+- **Natural, Non-Intrusive Desktop Interaction**:
+  - Auto-segmented speech bubbles, head-floating thought bubbles while thinking, taskbar roaming, cursor gaze tracking, drag pendulum lag, and throw/bounce physics;
+  - 24 built-in inline stickers plus hot-reloaded custom stickers, clipboard image paste (`Ctrl+V`) for vision models, voice input, and structured option cards (`pet_ask`);
+  - Proactive messages automatically wait while you are typing, in full-screen apps, or resting.
 - **Opt-In Tool Library (Off by Default)**:
-  - Independent switches in Settings → Tool Library for **built-in collapsible browser (multi-tab WebView2)**, **screen visual perception**, **desktop input control (CUA)**, and **controlled terminal execution (Terminal)**. All four are off by default and disabled tools are not exposed to the model;
-  - `cua_terminal` runs only non-interactive commands with a 1–30 second timeout and bounded output. While terminal permission is off, CUA typing into terminal windows and the Win+R Run box are blocked too.
-- **Custom Avatars & Profiles**:
+  - Independent switches for a **collapsible multi-tab WebView2 browser**, **screen visual perception**, **desktop input control (CUA)**, and **controlled terminal execution (`cua_terminal`)**;
+  - Disabled tools are never exposed to the model; `cua_terminal` is non-interactive with 1–30 s timeouts and bounded output, and CUA typing into terminal windows or `Win+R` is blocked while terminal permission is off.
+- **Highly Customizable & 11-Language UI**:
   - Import transparent PNG, WebP, GIF, or JPEG images, or compatible Live2D packs, and switch back to Dafeiyu anytime;
-  - Isolated per-profile storage and custom persona editing.
+  - Isolated per-profile storage, editable personas, three multilingual seed personas (Dafeiyu, Winter, Whale), and 11 UI languages (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `fr`, `de`, `es-419`, `pt-BR`, `it`, `ru`).
 
-## Architecture
-
-- `aka-pet/`: Tauri desktop shell handling rendering, physics, taskbar interaction, speech bubbles, settings window, tool bridge, and proactive inbox.
-- `aka-core/`: Standalone Rust child process communicating over stdio JSON, managing SQLite storage, memory retrieval, tool loop, and UECA Frontier state.
+---
 
 ## Quick Start
 
-### Option 1: Prebuilt Portable Zip
+### Option 1: Portable Windows Build (Recommended)
 
-Download `Aka-windows-x64.zip` from [Releases](../../releases), extract to an empty writable folder, and run `Aka.exe` (requires Windows WebView2 Runtime, preinstalled on most Windows 10/11 systems).
+1. Download `Aka-windows-x64.zip` from [Releases](../../releases) and extract it to an empty writable folder (requires Windows WebView2 Runtime, preinstalled on most Windows 10/11 systems).
+2. Double-click `Aka.exe` to start offline.
+3. Click the gear icon → **Model & Connection**, enter a full Chat Completions URL (e.g. `https://api.example.com/v1/chat/completions`), model ID, and API key, then save and connect.
+   - Plain HTTP is restricted to loopback (`127.0.0.1` / `localhost`).
+   - To pass credentials for a single session without saving them, launch via `Start-Aka.ps1`.
 
-### Option 2: Build & Test from Source
+<details>
+<summary><strong>Option 2: Build & Test from Source (Windows x64)</strong></summary>
 
 Requires Windows x64, stable Rust (MSVC C++ Build Tools + Windows SDK), Node.js 20+, and WebView2 Runtime. Run in PowerShell from the repository root:
 
@@ -88,23 +67,63 @@ Copy-Item -Recurse -Force docs/releases target/portable/docs/
 Start-Process ./target/portable/Aka.exe
 ```
 
-## Setup & Customization
+</details>
 
-1. **Connect a Model**: Open the gear → **模型与连接**, enter a full Chat Completions URL (e.g. `https://api.example.com/v1/chat/completions`), model ID, and API key, then choose **保存并连接**. Plain HTTP is restricted to loopback (`127.0.0.1` / `localhost`). You can also launch via `Start-Aka.ps1` to pass credentials for a single session without saving them.
-2. **Persona**: Ships with the default Dafeiyu persona with UECA Frontier enabled automatically; choose one of the three seed personas or write a custom persona under **Persona & Data → Edit Persona**.
-3. **Custom Avatars**: Import PNG, WebP, GIF, or JPEG images, or a Live2D folder containing `.model3.json`, renderer-specific `.rig.json`, `.rig.bin`, and a PNG/WebP atlas (standard Cubism `.moc3` files cannot be loaded directly).
-4. **Custom Stickers**: Drop `.png`, `.webp`, or `.gif` files into `local-data/stickers/` next to `Aka.exe`. File basenames become `[name]` sticker tokens automatically.
+---
 
-## Conversation and recovery
+## Architecture
 
-- Pause an active reply or send a follow-up. Manual input can interrupt desktop control. Stopping cannot undo actions already performed. Background reflection has a restricted tool set.
-- Search local messages by source, date, role or text. The transcript keeps messages beyond the recent context window. An upgrade can only recover messages the previous build retained. Relevant excerpts, open topics and routine information can enter model requests.
-- Reflection and proactive sharing have separate controls. Reviewing evidence before sharing can use an additional model request. Disabling sharing still allows scheduled reflection.
-- Review persona and memory versions or create a verified Memory snapshot. Restoring creates a separate directory. Keep the original profile for verification. Treat transcripts, versions and snapshots as unencrypted private files. Clearing a conversation does not erase separate memories or their backups.
-- To combine two compatible legacy Memory ZIPs offline, run `./Recover-Memory.ps1 -BackupZip ./older.zip -CurrentZip ./latest.zip -NewProfile ./recovered` in PowerShell beside the executables. Use the latest backup from the same profile. Current documents win conflicts. The destination must be new.
+- `aka-pet/`: Tauri 2 desktop shell handling character rendering (`web/dafeiyu.mjs` and custom/Live2D rigs), desktop physics, speech bubbles, settings UI, tool bridge, and proactive inbox.
+- `aka-core/`: Standalone Rust child process communicating over stdio JSON, managing SQLite storage, memory retrieval, agent tool loop, and the UECA Frontier state machine.
+
+---
+
+## Advanced Guides & Reference
+
+<details>
+<summary><strong>Customization: Avatars, Live2D, Personas & Stickers</strong></summary>
+
+- **Personas**: Ships with Dafeiyu (UECA Frontier enabled automatically) plus Winter and Whale seed personas under **Persona & Data → Edit Persona**.
+- **Custom Avatars**: Import PNG, WebP, GIF, or JPEG images, or a Live2D folder containing `.model3.json`, renderer-specific `.rig.json`, `.rig.bin`, and a PNG/WebP atlas (standard Cubism `.moc3` files cannot be loaded directly).
+- **Custom Stickers**: Place `.png`, `.webp`, or `.gif` files in `local-data/stickers/` next to `Aka.exe`. File basenames automatically become `[name]` inline sticker tokens.
+- **Language**: Follows the system locale by default and can be switched under **Desktop Pet & Appearance → Language**. Some recently added controls and messages are currently in Simplified Chinese only.
+
+</details>
+
+<details>
+<summary><strong>Companionship, Growth, Evidence & Subscriptions</strong></summary>
+
+- **Preference & Evidence Audit**: Open **Companionship & growth** to review personal preferences, shared memories, projects, reading notes, and the past seven days. Explicit choices apply immediately; inferred interests, style, and habits require evidence from three different days. You can search quotes/contexts, withdraw individual sources, correct or forget nicknames/topics/experiences/jokes/habits/opinions (opinions stay separate from user quotes), and stop learning removed topics. Clearing chat removes associated preferences and shared memories while keeping separate memories and backups intact.
+- **Automatic Thinking & Proactive Pacing**: Uses a separate daily budget (15 requests and 250,000 tokens by default; estimated if the provider omits usage) and supports an optional background model on the same endpoint. Reflection and proactive sharing have separate controls; reviewing evidence before sharing can use one extra request. Adaptive mode delivers up to five spontaneous messages per day and backs off after unanswered messages. Quiet mode keeps scheduled alarms and direct chat active. Delivery is deduplicated across restarts.
+- **Public Web Subscriptions (Off by Default)**: Requires browser permission, automatic thinking, and explicit HTTPS URLs without query strings. Reads only public static text or the first feed entry (no sign-in, redirects, or scripts). Excerpts enter model requests when learning is enabled; disabling subscriptions clears subscription notes. Original sources can be labeled as `approved URL | publisher`; reposts do not count as independent support.
+
+</details>
+
+<details>
+<summary><strong>Bedtime Schedule, Conversation Controls & Local Reading</strong></summary>
+
+- **Bedtime (`/sleep`)**: With Core connected, send `/sleep 23:30 08:00` in desktop chat (check local dates/times in the confirmation). Each profile holds one interval; a new booking replaces the previous one. Use `/sleep` to inspect or `/sleep cancel` to cancel/wake early. Reopening Aka during the interval restores sleep (bed and quilt apply to the built-in figure); expired intervals are skipped, and bookings never launch a closed app. Chat, taps, and reminders keep scheduled sleep in place.
+- **Bubble Paging & Interruptions**: Long replies page automatically; hover to pause and move away to continue. You can pause an active reply, send follow-ups, or interrupt desktop control with manual input (actions already executed cannot be undone). Background reflection uses a restricted tool set.
+- **Transcript & Local Reading**: Local transcripts retain messages beyond the recent context window and are searchable by source, date, role, or text. Local reading resumes with excerpts and progress across restarts (offline time does not count as activity). Also includes profile search, routine controls, interrupted chat recovery, crash recovery, reading speed, and desktop avoidance.
+
+</details>
+
+<details>
+<summary><strong>Backups, Upgrades & Offline Recovery</strong></summary>
+
+- **Upgrading**: Keep the entire `local-data/` folder when upgrading. Upgrading replaces the built-in figure with Dafeiyu while preserving imported figures and saved personas (switch existing profiles under **Persona & Data**). Older single-file snapshots contain Memory only.
+- **Paired Backups & Snapshots**: Preview paired Memory + dialogue backups before restoring to a separate directory; clearing chat offers a backup by default. Treat transcripts, version history, and snapshots as unencrypted private files.
+- **Offline Legacy Merge**: To merge two compatible legacy Memory ZIPs from the same profile offline, run in PowerShell beside the executables (the destination must be new; current documents win conflicts):
+  ```powershell
+  ./Recover-Memory.ps1 -BackupZip ./older.zip -CurrentZip ./latest.zip -NewProfile ./recovered
+  ```
+
+</details>
+
+---
 
 ## Privacy & License
 
-The app stores all runtime data beside the executable in `local-data/` (profiles, SQLite, settings, imported assets) and `webview/` (browser cache). Saving API keys via Windows DPAPI is opt-in. Chat and autonomous reflection send relevant context to your configured model endpoint. Distribute clean builds only; never share a used `local-data/` directory.
+All runtime data is stored beside the executable in `local-data/` (profiles, SQLite databases, settings, imported assets) and `webview/` (browser cache). Saving API keys via Windows DPAPI is opt-in. Chat and autonomous reflection send relevant context to your configured model endpoint. Distribute clean builds only; never share a used `local-data/` directory.
 
 Licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`, a custom license with an exclusion clause rather than an OSI-approved open source license). Prior releases distributed under AGPL-3.0-or-later remain available under AGPL-3.0-or-later to their existing recipients. Third-party notices and MPL-2.0 source links are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Only import third-party assets you have permission to use.
