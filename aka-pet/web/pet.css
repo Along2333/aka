@@ -313,13 +313,12 @@ button:disabled { opacity: 0.46; cursor: wait; }
   scrollbar-width: thin;
   scrollbar-color: var(--separator) transparent;
 }
-.inline-sticker {
-  display: inline-block;
-  width: 1.55em;
-  height: 1.55em;
-  vertical-align: -0.34em;
-  margin: 0 1px;
+img.inline-sticker {
+  block-size: 1.55em;
+  aspect-ratio: 1;
   object-fit: contain;
+  margin-inline: 1px;
+  vertical-align: -0.34em;
 }
 #dismiss {
   position: absolute;

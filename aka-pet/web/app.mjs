@@ -1,3 +1,4 @@
+import { submitOnReturn } from './composer.mjs';
 import { escapeSpot, readingClock } from './comfort.mjs';
 import { poses, dialogueLayer, restingMood } from './continuity.mjs';
 import { Motion, reactions } from './motion.mjs';
@@ -6,7 +7,7 @@ import { resolveLocale, strings } from './strings.mjs';
 import { startDomI18n, translateText } from './i18n.mjs';
 import { createInbox, calmDesktop } from './inbox.mjs';
 import { speechBeats, beatHoldMs } from './speech.mjs';
-import { BUILTIN_STICKERS, getStickers, setStickers, renderStickerFragment, tokenizeTypingUnits } from './stickers.mjs';
+import { loadUserStickers, getStickers, stickerButton, renderStickerFragment, tokenizeTypingUnits } from './stickers.mjs';
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -61,12 +62,7 @@ function autoSizeInput() {
   if (composerImgs) composerImgs.style.bottom = offset;
 }
 input.addEventListener('input', autoSizeInput);
-input.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-    e.preventDefault();
-    composer.requestSubmit();
-  }
-});
+input.addEventListener('keydown', submitOnReturn);
 
 function compressImageFile(file) {
   return new Promise((resolve, reject) => {
@@ -297,105 +293,52 @@ function emojiGroupLabel(group) {
 }
 
 function renderEmojiPicker() {
-  if (!emojiPop || !emojiBtn) return;
-  const stickers = getStickers();
-  if (!stickers.length) {
-    emojiBtn.hidden = true;
-    return;
-  }
-  emojiBtn.hidden = false;
-  const groups = [...new Set(stickers.map(s => s.group))];
-  const frag = document.createDocumentFragment();
-
-  if (groups.length > 1) {
-    const tabs = document.createElement('div');
-    tabs.className = 'emoji-tabs';
-    groups.forEach((g, idx) => {
-      const tab = document.createElement('button');
-      tab.type = 'button';
-      tab.className = 'emoji-tab' + (idx === 0 ? ' is-active' : '');
-      tab.dataset.group = g;
-      tab.textContent = emojiGroupLabel(g);
-      tabs.append(tab);
-    });
-    frag.append(tabs);
-  }
-
-  groups.forEach((g, idx) => {
-    const grid = document.createElement('div');
-    grid.className = 'emoji-grid';
-    grid.dataset.panel = g;
-    if (idx > 0) grid.hidden = true;
-    for (const s of stickers.filter(item => item.group === g)) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'emoji-item';
-      btn.dataset.insert = `[${s.name}]`;
-      btn.title = `[${s.name}]`;
-      btn.setAttribute('aria-label', s.name);
-      const img = document.createElement('img');
-      img.src = s.url;
-      img.alt = `[${s.name}]`;
-      img.draggable = false;
-      btn.append(img);
-      grid.append(btn);
+  const panels = new Map();
+  for (const item of getStickers()) {
+    const key = item.group ?? 'custom';
+    if (!panels.has(key)) {
+      const panel = document.createElement('div');
+      panel.className = 'emoji-grid';
+      panels.set(key, panel);
     }
-    frag.append(grid);
-  });
-
-  emojiPop.replaceChildren(frag);
+    panels.get(key).append(stickerButton(item, input, 'emoji-item', autoSizeInput));
+  }
+  emojiBtn.hidden = panels.size === 0;
+  emojiPop.replaceChildren();
+  const tabs = document.createElement('div');
+  tabs.className = 'emoji-tabs';
+  if (panels.size > 1) emojiPop.append(tabs);
+  for (const [key, panel] of panels) {
+    const tab = Object.assign(document.createElement('button'), {
+      type: 'button', className: 'emoji-tab', textContent: emojiGroupLabel(key),
+    });
+    panel.hidden = tabs.childElementCount !== 0;
+    tab.classList.toggle("is-active", !panel.hidden);
+    tab.onclick = () => {
+      for (const grid of panels.values()) grid.hidden = grid !== panel;
+      for (const button of tabs.children) button.classList.toggle('is-active', button === tab);
+    };
+    tabs.append(tab);
+    emojiPop.append(panel);
+  }
 }
 
 async function refreshUserStickers() {
   try {
-    const custom = await invoke('list_user_stickers');
-    const byName = new Map(BUILTIN_STICKERS.map(s => [s.name, s]));
-    if (Array.isArray(custom)) {
-      for (const s of custom) {
-        if (s && typeof s.name === 'string' && typeof s.url === 'string') {
-          byName.set(s.name, s);
-        }
-      }
-    }
-    setStickers([...byName.values()]);
+    loadUserStickers(await invoke('list_user_stickers'));
     renderEmojiPicker();
   } catch {}
 }
 
 function initEmojiPicker() {
-  if (!emojiPop || !emojiBtn) return;
+  if (!emojiBtn || !emojiPop) return;
   renderEmojiPicker();
-
-  emojiBtn.addEventListener('click', async () => {
-    const opening = emojiPop.hidden;
-    if (opening) await refreshUserStickers();
-    setEmojiOpen(opening);
+  emojiBtn.onclick = async () => {
+    const show = emojiPop.hidden;
+    if (show) await refreshUserStickers();
+    setEmojiOpen(show);
     input.focus();
-  });
-  emojiPop.addEventListener('click', e => {
-    const tab = e.target.closest?.('.emoji-tab');
-    if (tab) {
-      const group = tab.dataset.group;
-      for (const t of emojiPop.querySelectorAll('.emoji-tab')) {
-        t.classList.toggle('is-active', t.dataset.group === group);
-      }
-      for (const p of emojiPop.querySelectorAll('.emoji-grid')) {
-        p.hidden = p.dataset.panel !== group;
-      }
-      return;
-    }
-    const btn = e.target.closest?.('.emoji-item');
-    if (!btn) return;
-    const token = btn.dataset.insert || '';
-    if (!token) return;
-    const start = input.selectionStart ?? input.value.length;
-    const end = input.selectionEnd ?? input.value.length;
-    input.value = input.value.slice(0, start) + token + input.value.slice(end);
-    autoSizeInput();
-    const caret = start + token.length;
-    input.focus();
-    try { input.setSelectionRange(caret, caret); } catch {}
-  });
+  };
 }
 initEmojiPicker();
 

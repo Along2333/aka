@@ -1,16 +1,18 @@
-export const SUPPORTED_LANGS = [
-  'zh',
-  'zh-Hant',
-  'en',
-  'ja',
-  'ko',
-  'fr',
-  'de',
-  'es-419',
-  'pt-BR',
-  'it',
-  'ru',
-];
+export const LANGUAGE_NATIVE_NAMES = Object.freeze(Object.fromEntries([
+  ['简体中文', 'zh'],
+  ['繁體中文', 'zh-Hant'],
+  ['English', 'en'],
+  ['日本語', 'ja'],
+  ['한국어', 'ko'],
+  ['Français', 'fr'],
+  ['Deutsch', 'de'],
+  ['Español (Latinoamérica)', 'es-419'],
+  ['Português (Brasil)', 'pt-BR'],
+  ['Italiano', 'it'],
+  ['Русский', 'ru'],
+].map(([label, code]) => [code, label])));
+
+export const SUPPORTED_LANGS = Object.keys(LANGUAGE_NATIVE_NAMES);
 
 export function resolveLocale(raw) {
   const s = String(raw || '').trim();

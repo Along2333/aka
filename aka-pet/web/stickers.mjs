@@ -17,95 +17,115 @@ export const BUILTIN_STICKERS = Object.freeze(
   })),
 );
 
-let stickerList = [...BUILTIN_STICKERS];
-let stickerByToken = new Map(stickerList.map(s => [`[${s.name}]`, s]));
-let stickerRegex = buildRegex(stickerList);
+// Prefix lookup keeps user names literal, including regex punctuation.
+let catalog;
+let root;
+const nonempty = value => typeof value === 'string' && value.length > 0;
 
-function buildRegex(list) {
-  if (!list.length) return null;
-  const escaped = list.map(s => s.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  return new RegExp(`\\[(?:${escaped.join('|')})\\]`, 'g');
+export function setStickers(items) {
+  const source = Array.isArray(items) ? items : BUILTIN_STICKERS;
+  catalog = source.filter(item => nonempty(item?.url) && nonempty(item.name));
+  root = new Map();
+  catalog.forEach((item, order) => {
+    let branch = root;
+    for (const char of item.name + ']') {
+      if (!branch.has(char)) branch.set(char, new Map());
+      branch = branch.get(char);
+    }
+    branch.entry = { sticker: item, order: branch.entry?.order ?? order };
+  });
 }
+setStickers();
 
 export function getStickers() {
-  return stickerList;
+  return catalog;
 }
 
-export function setStickers(list) {
-  stickerList = Array.isArray(list)
-    ? list.filter(s => s && typeof s.name === 'string' && typeof s.url === 'string' && s.name && s.url)
-    : [...BUILTIN_STICKERS];
-  stickerByToken = new Map(stickerList.map(s => [`[${s.name}]`, s]));
-  stickerRegex = buildRegex(stickerList);
-}
-
-/**
- * Splits `text` into typing units where each known `[sticker]` token is kept
- * as a single atomic unit instead of individual characters.
- */
-export function tokenizeTypingUnits(text) {
-  const units = [];
-  const str = String(text ?? '');
-  let i = 0;
-  while (i < str.length) {
-    if (str[i] === '[' && stickerByToken.size) {
-      const close = str.indexOf(']', i + 1);
-      if (close > i + 1 && close - i <= 26) {
-        const token = str.slice(i, close + 1);
-        if (stickerByToken.has(token)) {
-          units.push({ token, isSticker: true });
-          i = close + 1;
-          continue;
-        }
+export function loadUserStickers(files) {
+  const merged = new Map();
+  for (const entry of BUILTIN_STICKERS) merged.set(entry.name, entry);
+  if (Array.isArray(files)) {
+    for (const file of files) {
+      if (nonempty(file?.name) && nonempty(file.url)) {
+        merged.set(file.name, { ...file, group: file.group || 'custom' });
       }
     }
-    const cp = str.codePointAt(i);
-    const len = cp !== undefined && cp > 0xffff ? 2 : 1;
-    units.push({ token: str.slice(i, i + len), isSticker: false });
-    i += len;
   }
-  return units;
+  setStickers(Array.from(merged.values()));
 }
 
-/**
- * Splits `text` into plain text and sticker segments for rendering.
- */
-export function parseStickerSegments(text) {
-  const str = String(text ?? '');
-  if (!str) return [];
-  if (!stickerRegex) return [{ kind: 'text', value: str }];
-  stickerRegex.lastIndex = 0;
-  const segments = [];
-  let last = 0;
-  for (const m of str.matchAll(stickerRegex)) {
-    const sticker = stickerByToken.get(m[0]);
-    if (!sticker) continue;
-    if (m.index > last) segments.push({ kind: 'text', value: str.slice(last, m.index) });
-    segments.push({ kind: 'sticker', token: m[0], sticker });
-    last = m.index + m[0].length;
+function lookup(value, start, typing) {
+  let node = root;
+  let best;
+  for (let i = start + 1; i < value.length;) {
+    const ch = String.fromCodePoint(value.codePointAt(i));
+    node = node.get(ch);
+    if (!node || (typing && i - start > 26)) break;
+    if (node.entry && (!best || node.entry.order < best.order)) best = node.entry;
+    if (typing && ch === ']') break;
+    i += ch.length;
   }
-  if (last < str.length) segments.push({ kind: 'text', value: str.slice(last) });
-  return segments;
+  return best?.sticker;
 }
 
-/**
- * Renders `text` into a DocumentFragment with known `[name]` tokens replaced by
- * inline `<img>` elements.
- */
-export function renderStickerFragment(text, doc = document) {
-  const frag = doc.createDocumentFragment();
-  for (const seg of parseStickerSegments(text)) {
-    if (seg.kind === 'text') {
-      frag.append(seg.value);
-    } else {
-      const img = doc.createElement('img');
-      img.className = 'inline-sticker';
-      img.src = seg.sticker.url;
-      img.alt = seg.token;
-      img.title = seg.token;
-      img.draggable = false;
-      frag.append(img);
+function* split(value, typing) {
+  let cursor = 0;
+  for (let pos = value.indexOf('['); pos >= 0;) {
+    const sticker = lookup(value, pos, typing);
+    if (!sticker) {
+      pos = value.indexOf('[', pos + 1);
+      continue;
     }
+    if (pos !== cursor) yield { kind: 'text', value: value.substring(cursor, pos) };
+    const token = '[' + sticker.name + ']';
+    yield { kind: 'sticker', sticker, token };
+    cursor = pos + token.length;
+    pos = value.indexOf('[', cursor);
   }
-  return frag;
+  if (cursor < value.length) yield { kind: 'text', value: value.substring(cursor) };
+}
+
+export function parseStickerSegments(text) {
+  return Array.from(split(String(text ?? ''), false));
+}
+
+export function tokenizeTypingUnits(text) {
+  const result = [];
+  for (const part of split(String(text ?? ''), true)) {
+    if (part.kind === 'sticker') result.push({ isSticker: true, token: part.token });
+    else for (const token of part.value) result.push({ isSticker: false, token });
+  }
+  return result;
+}
+
+function thumbnail(doc, item) {
+  const label = '[' + item.name + ']';
+  return Object.assign(doc.createElement('img'), {
+    alt: label, title: label, draggable: false, src: item.url,
+  });
+}
+
+export function renderStickerFragment(text, doc = document) {
+  const output = doc.createDocumentFragment();
+  for (const part of split(String(text ?? ''), false)) {
+    if (part.kind === 'text') output.append(part.value);
+    else output.append(Object.assign(thumbnail(doc, part.sticker), { className: 'inline-sticker' }));
+  }
+  return output;
+}
+
+export function stickerButton(item, field, className, afterInsert) {
+  const doc = field.ownerDocument;
+  const image = thumbnail(doc, item);
+  const button = Object.assign(doc.createElement('button'), {
+    type: 'button', className, title: image.alt,
+  });
+  button.setAttribute('aria-label', item.name);
+  button.append(image);
+  button.onclick = () => {
+    field.setRangeText(image.alt, field.selectionStart, field.selectionEnd, 'end');
+    field.focus();
+    afterInsert();
+  };
+  return button;
 }

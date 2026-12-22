@@ -1,19 +1,7 @@
 import { resolveLocale } from './strings.mjs';
 import UI_STRINGS from './ui-strings.mjs';
 
-export const LANGUAGE_NATIVE_NAMES = Object.freeze({
-  zh: '简体中文',
-  'zh-Hant': '繁體中文',
-  en: 'English',
-  ja: '日本語',
-  ko: '한국어',
-  fr: 'Français',
-  de: 'Deutsch',
-  'es-419': 'Español (Latinoamérica)',
-  'pt-BR': 'Português (Brasil)',
-  it: 'Italiano',
-  ru: 'Русский',
-});
+export { LANGUAGE_NATIVE_NAMES } from './strings.mjs';
 
 const CJK = /[\u3400-\u9fff]/;
 const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];

@@ -1,9 +1,10 @@
+import { submitOnReturn } from './composer.mjs';
 import { createCompanion } from './companion.mjs';
 import { learningLabels } from './learning-strings.mjs';
 import { listSeedPersonas } from './personas.mjs';
 import { SUPPORTED_LANGS, resolveLocale } from './strings.mjs';
 import { LANGUAGE_NATIVE_NAMES, startDomI18n, translateText } from './i18n.mjs';
-import { BUILTIN_STICKERS, getStickers, setStickers, renderStickerFragment } from './stickers.mjs';
+import { loadUserStickers, getStickers, stickerButton, renderStickerFragment } from './stickers.mjs';
 import { sanitizeSpeech } from './speech.mjs';
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -1375,16 +1376,7 @@ function resizeChatInput() {
 
 async function syncChatStickers() {
   try {
-    const custom = await invoke('list_user_stickers');
-    const byName = new Map(BUILTIN_STICKERS.map(s => [s.name, s]));
-    if (Array.isArray(custom)) {
-      for (const s of custom) {
-        if (s && typeof s.name === 'string' && typeof s.url === 'string') {
-          byName.set(s.name, { name: s.name, group: 'custom', url: s.url });
-        }
-      }
-    }
-    setStickers([...byName.values()]);
+    loadUserStickers(await invoke('list_user_stickers'));
   } catch {}
 }
 
@@ -1392,32 +1384,12 @@ async function ensureChatStickers() {
   const grid = $('#chatStickerGrid');
   if (!grid) return;
   await syncChatStickers();
-  const items = getStickers();
-  grid.innerHTML = '';
-  for (const s of items) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'chat-sticker-item';
-    btn.title = `[${s.name}]`;
-    btn.setAttribute('aria-label', s.name);
-    const img = document.createElement('img');
-    img.src = s.url;
-    img.alt = `[${s.name}]`;
-    btn.append(img);
-    btn.onclick = () => {
-      const el = $('#chatInput');
-      const token = `[${s.name}]`;
-      const start = el.selectionStart ?? el.value.length;
-      const end = el.selectionEnd ?? el.value.length;
-      el.value = el.value.slice(0, start) + token + el.value.slice(end);
-      el.focus();
-      const pos = start + token.length;
-      el.setSelectionRange(pos, pos);
-      resizeChatInput();
-      closeChatStickerTray();
-    };
-    grid.append(btn);
-  }
+  const inserted = () => {
+    resizeChatInput();
+    closeChatStickerTray();
+  };
+  grid.replaceChildren(...getStickers().map(item =>
+    stickerButton(item, $('#chatInput'), 'chat-sticker-item', inserted)));
 }
 
 function closeChatStickerTray() {
@@ -1459,10 +1431,7 @@ $('#chatInput').addEventListener('keydown', e => {
     closeChatStickerTray();
     return;
   }
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-    e.preventDefault();
-    $('#chatForm').requestSubmit();
-  }
+  submitOnReturn(e);
 });
 
 let pendingChats = 0;

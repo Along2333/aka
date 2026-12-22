@@ -160,21 +160,10 @@ impl Settings {
 
     pub fn apply_patch(&mut self, v: &Value) {
         if let Some(lang) = v["uiLanguage"].as_str() {
-            if matches!(
-                lang,
-                "auto"
-                    | "zh"
-                    | "zh-Hant"
-                    | "en"
-                    | "ja"
-                    | "ko"
-                    | "fr"
-                    | "de"
-                    | "es-419"
-                    | "pt-BR"
-                    | "it"
-                    | "ru"
-            ) {
+            const UI_LANGUAGES: [&str; 12] = [
+                "auto", "de", "en", "es-419", "fr", "it", "ja", "ko", "pt-BR", "ru", "zh", "zh-Hant",
+            ];
+            if UI_LANGUAGES.contains(&lang) {
                 self.ui_language = lang.to_owned();
             }
         }

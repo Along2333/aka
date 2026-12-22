@@ -1,3 +1,24 @@
+// Velocity tilts the body opposite the pull. Reduced motion keeps the static pose.
+export function suspendedPose(vx, vy, seconds, reduced) {
+  const lean = -Math.tanh(vx / 820);
+  const rise = -Math.tanh(vy / 1050);
+  const swing = reduced ? 0 : Math.sin(seconds * 8);
+  const balance = 0.2 * swing - lean * 0.24;
+  const shoulder = 0.68 + 0.22 * rise;
+  const roll = lean * 9 + (reduced ? 0 : 1.6 * Math.sin(seconds * 5));
+  return {
+    ParamBouquet: 0,
+    ParamArmL: Math.min(1, shoulder + balance),
+    ParamArmR: Math.min(1, shoulder - balance),
+    ParamLegWalk: swing * 0.5 - lean * 0.46,
+    ParamBodyAngleZ: clamp(roll, -10, 10),
+    ParamAngleZ: 2 * roll + 5 * lean,
+    ParamAngleY: 12 * rise - 8,
+    ParamMouthOpenY: 0.18 + 0.35 * Math.abs(lean),
+    ParamBrowLY: 0.35, ParamBrowRY: 0.35,
+  };
+}
+
 const CUES = {
   blush: 'shy',
   joy: 'happy',
@@ -895,21 +916,7 @@ async function createLive2DMount({ model3, rigMeta, rigBin, atlasImg }) {
           target.ParamEyeLOpen = clamp(1 - autoBlink, 0, 1);
           target.ParamEyeROpen = clamp(1 - autoBlink, 0, 1);
 
-          // Airborne drag trailing pose (Coopanion-style inertial sway while dragged)
-          if (held) {
-            const trailDir = clamp(-dragVx / 950, -1, 1);
-            const lift = clamp(-dragVy / 1200, -1, 1);
-            target.ParamBouquet = 0;
-            target.ParamArmL = clamp(0.68 + Math.sin(t * 9.5) * 0.18 + lift * 0.22 - trailDir * 0.22, -0.3, 1);
-            target.ParamArmR = clamp(0.68 - Math.sin(t * 9.5) * 0.18 + lift * 0.22 + trailDir * 0.22, -0.3, 1);
-            target.ParamLegWalk = clamp(Math.sin(t * 8.5) * 0.55 - trailDir * 0.45, -1, 1);
-            target.ParamBodyAngleZ = clamp(trailDir * 10 + Math.sin(t * 5.2) * 2.2, -10, 10);
-            target.ParamAngleZ = clamp(trailDir * 24 + Math.sin(t * 5.2) * 4, -28, 28);
-            target.ParamAngleY = clamp(-8 + lift * 12, -20, 16);
-            target.ParamMouthOpenY = clamp(0.18 + Math.abs(trailDir) * 0.35, 0, 0.6);
-            target.ParamBrowLY = 0.35;
-            target.ParamBrowRY = 0.35;
-          }
+          if (held) Object.assign(target, suspendedPose(dragVx, dragVy, t, reduced));
 
           if (speaking) {
             target.ParamBouquet = 0;

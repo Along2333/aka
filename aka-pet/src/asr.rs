@@ -720,8 +720,8 @@ fn run_windows_sapi(wav_path: &Path, cfg: &AsrConfig) -> Result<String, String> 
     let lang = cfg.language.trim().to_ascii_lowercase();
     let script = r#"
 $ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Speech
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $lang = $env:AKA_SAPI_LANG
 $wav = $env:AKA_SAPI_WAV
 $pick = $null
