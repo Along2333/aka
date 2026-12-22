@@ -283,6 +283,19 @@ pub struct Lesson {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProjectStep {
+    pub id: String,
+    pub title: String,
+    /// `"pending"` | `"in_progress"` | `"done"` | `"blocked"`
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_criteria: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Project {
     pub id: String,
     pub title: String,
@@ -293,6 +306,8 @@ pub struct Project {
     pub progress_notes: Vec<String>,
     #[serde(default)]
     pub next_step: String,
+    #[serde(default)]
+    pub steps: Vec<ProjectStep>,
     pub updated_at: String,
 }
 
@@ -849,10 +864,71 @@ impl FrontierState {
                 .filter(|s| !s.trim().is_empty())
                 .collect(),
             next_step: next_step.unwrap_or_default().trim().to_owned(),
+            steps: Vec::new(),
             updated_at: now_str,
         };
         self.projects.push(proj.clone());
         Ok(proj)
+    }
+
+    pub fn set_project_steps(
+        &mut self,
+        id: &str,
+        steps: Vec<ProjectStep>,
+        sync_next: bool,
+        now: DateTime<FixedOffset>,
+    ) -> Result<Project, &'static str> {
+        let proj = self
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or("unknown_project")?;
+        if steps.len() > 12 {
+            return Err("too_many_project_steps");
+        }
+        let mut clean = Vec::with_capacity(steps.len());
+        for (idx, step) in steps.into_iter().enumerate() {
+            let title = step.title.trim();
+            if title.is_empty() || title.chars().count() > 200 {
+                return Err("invalid_project_step");
+            }
+            let sid = if step.id.trim().is_empty() {
+                format!("s{}", idx + 1)
+            } else {
+                step.id.trim().chars().take(24).collect()
+            };
+            let status = match step.status.trim() {
+                "pending" | "in_progress" | "done" | "blocked" => step.status.trim().to_owned(),
+                _ => "pending".to_owned(),
+            };
+            let done_criteria = step
+                .done_criteria
+                .map(|c| c.trim().chars().take(200).collect::<String>())
+                .filter(|c| !c.is_empty());
+            let note = step
+                .note
+                .map(|n| n.trim().chars().take(300).collect::<String>())
+                .filter(|n| !n.is_empty());
+            clean.push(ProjectStep {
+                id: sid,
+                title: title.to_owned(),
+                status,
+                done_criteria,
+                note,
+            });
+        }
+        if sync_next {
+            if let Some(first_open) = clean
+                .iter()
+                .find(|s| s.status == "in_progress")
+                .or_else(|| clean.iter().find(|s| s.status == "pending"))
+            {
+                proj.next_step = first_open.title.clone();
+            }
+        }
+        proj.steps = clean;
+        proj.updated_at = now.to_rfc3339();
+        Ok(proj.clone())
     }
 
     pub fn add_seed(
@@ -1308,5 +1384,45 @@ mod tests {
         let mut pruned = reloaded;
         pruned.consolidate(t25);
         assert!(pruned.recent_actions.is_empty());
+    }
+
+    #[test]
+    fn project_steps_are_backward_compatible_and_sync_next_step() {
+        let legacy = r#"{"id":"p1","title":"旧项目","motivation":"自发","status":"active","progressNotes":[],"nextStep":"旧下一步","updatedAt":"2026-12-20T10:00:00+08:00"}"#;
+        let parsed: Project = serde_json::from_str(legacy).expect("legacy project without steps should deserialize");
+        assert!(parsed.steps.is_empty());
+        assert_eq!(parsed.next_step, "旧下一步");
+
+        let offset = FixedOffset::east_opt(8 * 3600).unwrap();
+        let now = offset.with_ymd_and_hms(2026, 12, 22, 10, 0, 0).unwrap();
+        let mut st = FrontierState::default();
+        let proj = st
+            .upsert_project(None, "整理笔记", "自发", "active", None, None, now)
+            .unwrap();
+        let updated = st
+            .set_project_steps(
+                &proj.id,
+                vec![
+                    ProjectStep {
+                        id: "s1".into(),
+                        title: "回顾旧笔记".into(),
+                        status: "done".into(),
+                        done_criteria: None,
+                        note: Some("已完成".into()),
+                    },
+                    ProjectStep {
+                        id: "s2".into(),
+                        title: "提炼主题清单".into(),
+                        status: "in_progress".into(),
+                        done_criteria: Some("列出 3 个主题".into()),
+                        note: None,
+                    },
+                ],
+                true,
+                now,
+            )
+            .unwrap();
+        assert_eq!(updated.steps.len(), 2);
+        assert_eq!(updated.next_step, "提炼主题清单");
     }
 }

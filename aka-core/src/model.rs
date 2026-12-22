@@ -279,12 +279,21 @@ impl Model {
         let has_tools = tools.is_some_and(|t| !t.is_empty());
         let build_system_prompt = |use_tools: bool| -> String {
             let mut prompt = self.prompt.clone();
+            prompt.push_str("\n<execution_policy>");
             if use_tools {
                 prompt.push_str(model_text::AGENT);
-            } else if !extra_messages.is_empty() {
+            } else if !extra_messages.is_empty() && !matches!(source, Source::Reflection) {
                 prompt.push_str("\nTool step limit reached for this turn. Reply directly to the user using only the results already obtained.");
             }
+            prompt.push_str("\n</execution_policy>");
+            prompt.push_str(model_text::SAFETY_INVARIANTS);
             if let Some(data) = &context.data {
+                if let Some(board) = data["frontier"]["projects"]
+                    .as_array()
+                    .and_then(|arr| format_task_board(arr))
+                {
+                    prompt.push_str(&format!("\n<active_task_board>\n{board}\n</active_task_board>"));
+                }
                 prompt.push('\n');
                 prompt.push_str(model_text::CONTEXT);
                 prompt.push_str(model_text::COMPANION);
@@ -349,6 +358,12 @@ impl Model {
                 parts.push(json!({"type": "image_url", "image_url": { "url": url }}));
             }
             messages.push(json!({"role": "user", "content": parts}));
+        } else if matches!(source, Source::Reflection) {
+            let sharing = context
+                .data
+                .as_ref()
+                .is_some_and(|d| d["backgroundPolicy"]["sharing"] == true);
+            messages.push(json!({"role": "user", "content": reflection_prompt(sharing)}));
         } else {
             messages.push(input(source, &merged_user_text));
         }
@@ -779,6 +794,71 @@ fn check(reply: String) -> Result<String, &'static str> {
     Ok(reply)
 }
 
+pub(crate) fn reflection_prompt(sharing: bool) -> String {
+    let mut prompt = model_text::FOCUS_SESSION.to_owned();
+    if sharing {
+        prompt.push_str(model_text::OUTREACH_GUIDANCE);
+    }
+    prompt
+}
+
+pub(crate) fn format_task_board(projects: &[Value]) -> Option<String> {
+    let active: Vec<&Value> = projects
+        .iter()
+        .filter(|p| p["status"].as_str() == Some("active"))
+        .take(5)
+        .collect();
+    if active.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for p in active {
+        let id = p["id"].as_str().unwrap_or("");
+        let title = p["title"].as_str().unwrap_or("");
+        lines.push(format!("- [{id}] {title}"));
+        let steps = p["steps"].as_array().filter(|s| !s.is_empty());
+        if let Some(steps) = steps {
+            for s in steps {
+                let mark = match s["status"].as_str().unwrap_or("pending") {
+                    "done" => "[x]",
+                    "in_progress" => "[/]",
+                    "blocked" => "[!]",
+                    _ => "[ ]",
+                };
+                let sid = s["id"].as_str().unwrap_or("");
+                let stitle = s["title"].as_str().unwrap_or("");
+                let mut line = if sid.is_empty() {
+                    format!("  - {mark} {stitle}")
+                } else {
+                    format!("  - {mark} {sid}: {stitle}")
+                };
+                if let Some(criteria) = s["doneCriteria"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                {
+                    line.push_str(&format!(" (criteria: {criteria})"));
+                }
+                if let Some(note) = s["note"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                {
+                    line.push_str(&format!(" — {note}"));
+                }
+                lines.push(line);
+            }
+        } else if let Some(next) = p["nextStep"]
+            .as_str()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            lines.push(format!("  - [ ] next: {next}"));
+        }
+    }
+    Some(lines.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -851,5 +931,33 @@ mod tests {
         assert_eq!(calls2[0].name, "ping");
         assert_eq!(calls2[0].arguments["n"], 42);
         assert_eq!(sanitize_reply(spaced), "好的，我来帮你打开。");
+    }
+
+    #[test]
+    fn format_task_board_and_reflection_prompt_work_as_designed() {
+        assert!(format_task_board(&[]).is_none());
+        let projects = vec![json!({
+            "id": "p1",
+            "title": "整理灵感",
+            "status": "active",
+            "nextStep": "写完第二步",
+            "steps": [
+                {"id": "s1", "title": "收集", "status": "done", "note": "已收集 3 条"},
+                {"id": "s2", "title": "整理", "status": "in_progress", "doneCriteria": "输出清单"}
+            ]
+        })];
+        let board = format_task_board(&projects).unwrap();
+        assert!(board.contains("- [p1] 整理灵感"));
+        assert!(board.contains("  - [x] s1: 收集 — 已收集 3 条"));
+        assert!(board.contains("  - [/] s2: 整理 (criteria: 输出清单)"));
+
+        let focus_only = reflection_prompt(false);
+        assert!(focus_only.contains("<focus_session>"));
+        assert!(!focus_only.contains("<outreach>"));
+        assert!(!focus_only.contains("stay silent unless"));
+
+        let with_outreach = reflection_prompt(true);
+        assert!(with_outreach.contains("<focus_session>"));
+        assert!(with_outreach.contains("<outreach>"));
     }
 }

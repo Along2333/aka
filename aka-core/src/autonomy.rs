@@ -18,6 +18,7 @@ pub struct Settings {
     quiet_from: Option<String>,
     quiet_until: Option<String>,
     daily_budget: Option<u32>,
+    focus_budget: Option<u32>,
     sharing: Option<bool>,
 }
 
@@ -37,6 +38,10 @@ pub struct Policy {
     quiet_from: String,
     quiet_until: String,
     daily_budget: u32,
+    #[serde(default)]
+    focus_budget: Option<u32>,
+    #[serde(default)]
+    shares: u32,
     #[serde(default = "default_sharing")]
     pub sharing: bool,
     day: String,
@@ -57,6 +62,8 @@ impl Default for Policy {
             quiet_from: "22:00".into(),
             quiet_until: "08:00".into(),
             daily_budget: 3,
+            focus_budget: None,
+            shares: 0,
             sharing: default_sharing(),
             day: String::new(),
             used: 0,
@@ -81,6 +88,12 @@ impl Policy {
             self.session = s.session;
         } else if s.session != self.session {
             return Err("wrong_session");
+        }
+        if let Some(n) = s.focus_budget {
+            if n > 100 {
+                return Err("invalid_budget");
+            }
+            self.focus_budget = Some(n);
         }
         if let Some(n) = s.daily_budget {
             if n > 100 {
@@ -123,8 +136,16 @@ impl Policy {
                 time >= self.quiet_from || time < self.quiet_until
             }
     }
-    pub fn budget_exhausted(&self, now:LocalTime)->bool{
-        self.daily_budget==0 || (self.day==now.date_naive().to_string() && self.used>=self.daily_budget)
+    pub fn outreach_available(&self, now: LocalTime) -> bool {
+        self.daily_budget > 0
+            && (self.day != now.date_naive().to_string() || self.shares < self.daily_budget)
+    }
+    pub fn sent(&mut self) {
+        self.shares += 1;
+    }
+    pub fn budget_exhausted(&self, now: LocalTime) -> bool {
+        let limit = self.focus_budget.unwrap_or(self.daily_budget);
+        limit == 0 || (self.day == now.date_naive().to_string() && self.used >= limit)
     }
     pub fn charge(&mut self, now: LocalTime) -> bool {
         if self.blocked(now) {
@@ -134,8 +155,9 @@ impl Policy {
         if self.day != day {
             self.day = day;
             self.used = 0;
+            self.shares = 0;
         }
-        if self.used >= self.daily_budget
+        if self.used >= self.focus_budget.unwrap_or(self.daily_budget)
             || self
                 .last_attempt
                 .is_some_and(|t| now.timestamp() - t < self.seconds as i64)
@@ -181,6 +203,25 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn focus_can_continue_after_outreach_quota_but_respects_quiet_time() {
+        let mut p = Policy {
+            seconds: 60,
+            daily_budget: 1,
+            focus_budget: Some(2),
+            ..Default::default()
+        };
+        let now = chrono::DateTime::parse_from_rfc3339("2025-01-01T12:00:00+08:00").unwrap();
+        assert!(p.charge(now));
+        assert!(p.outreach_available(now));
+        p.sent();
+        assert!(!p.outreach_available(now));
+        assert!(p.charge(now + chrono::Duration::minutes(2)));
+        assert!(!p.charge(now + chrono::Duration::minutes(3)));
+        assert!(!p.charge(now + chrono::Duration::hours(12)));
+        assert!(p.charge(now + chrono::Duration::days(1)));
+        assert!(p.outreach_available(now + chrono::Duration::days(1)));
+    }
     #[test]
     fn quiet_sleep_and_daily_charges_use_local_midnight() {
         let time = |s| chrono::DateTime::parse_from_rfc3339(s).unwrap();
