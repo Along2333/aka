@@ -1,6 +1,6 @@
 # Aka · Standalone AI Desktop Companion
 
-[简体中文](README_zh.md)
+[简体中文](README_zh.md) · [v0.5.0 release notes](docs/releases/v0.5.0.md)
 
 **Aka** is a lightweight standalone desktop companion built with Rust, Tauri, and SQLite, featuring **Dafeiyu**, a blue-haired whale girl, as the default companion. A Windows x64 build is provided; the source also contains macOS/Linux screen-capture, desktop-sensing, and CUA backends. Extract into any writable folder and run `Aka.exe` to use the desktop pet and settings panel offline; connect any OpenAI-compatible Chat Completions API to enable conversation, long-term memory, optional tools, and **UECA Frontier** continuous self-growth.
 
@@ -83,6 +83,8 @@ New-Item -ItemType Directory -Force target/portable | Out-Null
 Copy-Item target/release/aka-pet.exe target/portable/Aka.exe
 Copy-Item target/release/aka-core.exe,target/release/WebView2Loader.dll,aka-pet/Start-Aka.ps1 target/portable/
 Copy-Item LICENSE,THIRD_PARTY_LICENSES.md,README.md,README_zh.md target/portable/
+New-Item -ItemType Directory -Force target/portable/docs | Out-Null
+Copy-Item -Recurse -Force docs/releases target/portable/docs/
 Start-Process ./target/portable/Aka.exe
 ```
 

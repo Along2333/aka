@@ -1,6 +1,6 @@
 # Aka · 独立 AI 桌面伴侣
 
-[English](README.md)
+[English](README.md) · [v0.5.0 更新日志](docs/releases/v0.5.0.md)
 
 **Aka** 是一个轻量的独立桌面伴侣（Rust + Tauri + SQLite），内置默认形象**大肥鱼（蓝发鲸鱼娘）**。当前提供 Windows x64 构建，源码同时包含 macOS / Linux 的屏幕采集、桌面感知与 CUA 适配。解压到任意可写目录双击 `Aka.exe` 即可离线运行桌宠互动与配置面板；接入任意 OpenAI 兼容模型后，开启对话、记忆、工具能力与 **UECA Frontier** 长期成长与自主反思。
 
@@ -83,6 +83,8 @@ New-Item -ItemType Directory -Force target/portable | Out-Null
 Copy-Item target/release/aka-pet.exe target/portable/Aka.exe
 Copy-Item target/release/aka-core.exe,target/release/WebView2Loader.dll,aka-pet/Start-Aka.ps1 target/portable/
 Copy-Item LICENSE,THIRD_PARTY_LICENSES.md,README.md,README_zh.md target/portable/
+New-Item -ItemType Directory -Force target/portable/docs | Out-Null
+Copy-Item -Recurse -Force docs/releases target/portable/docs/
 Start-Process ./target/portable/Aka.exe
 ```
 
