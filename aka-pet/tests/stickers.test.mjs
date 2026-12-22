@@ -11,10 +11,10 @@ import {
 
 const webDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 
-test('every built-in sticker has a matching PNG asset in web/stickers/qq-style', () => {
+test('every built-in sticker has a matching PNG asset in web/stickers/default', () => {
   assert.equal(BUILTIN_STICKERS.length, 24);
   for (const s of BUILTIN_STICKERS) {
-    const filePath = join(webDir, 'stickers', 'qq-style', `${s.name}.png`);
+    const filePath = join(webDir, 'stickers', 'default', `${s.name}.png`);
     assert.ok(existsSync(filePath), `missing sticker asset: ${filePath}`);
   }
 });

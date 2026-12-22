@@ -12,8 +12,8 @@ export const BUILTIN_STICKER_NAMES = Object.freeze([
 export const BUILTIN_STICKERS = Object.freeze(
   BUILTIN_STICKER_NAMES.map(name => ({
     name,
-    group: 'qq-style',
-    url: `stickers/qq-style/${encodeURIComponent(name)}.png`,
+    group: 'default',
+    url: `stickers/default/${encodeURIComponent(name)}.png`,
   })),
 );
 

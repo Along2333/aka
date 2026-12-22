@@ -287,7 +287,7 @@ function setEmojiOpen(open) {
 }
 
 function emojiGroupLabel(group) {
-  if (group === 'qq-style') return '默认';
+  if (group === 'default') return '默认';
   if (group === 'custom') return '自定义';
   return group;
 }
