@@ -104,4 +104,4 @@ Start-Process ./target/portable/Aka.exe
 
 The app stores all runtime data beside the executable in `local-data/` (profiles, SQLite, settings, imported assets) and `webview/` (browser cache). Saving API keys via Windows DPAPI is opt-in. Chat and autonomous reflection send relevant context to your configured model endpoint. Distribute clean builds only; never share a used `local-data/` directory.
 
-Derived from standalone Coopanion components under [AGPL-3.0-or-later](LICENSE). Provide matching source with binary releases and only import assets you have permission to use.
+Licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`, a custom license with an exclusion clause rather than an OSI-approved open source license). Prior releases distributed under AGPL-3.0-or-later remain available under AGPL-3.0-or-later to their existing recipients. Third-party notices and MPL-2.0 source links are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Only import third-party assets you have permission to use.

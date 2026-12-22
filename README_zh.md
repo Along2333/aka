@@ -104,4 +104,4 @@ Start-Process ./target/portable/Aka.exe
 
 程序仅在可执行文件旁创建 `local-data/`（档案、SQLite、设置、导入素材）和 `webview/`（浏览器缓存）。API Key 默认不落盘，可选使用 Windows DPAPI 本机加密保存。对话与自主反思会将相关上下文发送到你配置的模型服务。分发构建包时请仅分发干净的构建目录，勿包含运行后的 `local-data/`。
 
-本项目源自 Coopanion 独立组件，按 [AGPL-3.0-or-later](LICENSE) 开源分发。发布二进制时请一并提供对应版本源码，并仅导入你有权使用的第三方素材。
+本项目按 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（`LicenseRef-MITNC-1.0`，含排除条款的自定义许可，不属于 OSI 标准开源协议）分发。此前已按 AGPL-3.0-or-later 发布的旧版本对既有接收者的许可权利不受追溯影响。第三方组件许可声明与 MPL-2.0 源码获取地址见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。请仅导入你有权使用的第三方素材。
