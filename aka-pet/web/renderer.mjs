@@ -34,6 +34,8 @@ export async function desktopRenderer(container, initialMode = 'dafeiyu') {
   return {
     draw(pose) { renderer.draw(pose); },
     hit(element) { return renderer.hit(element); },
+    supportsPose(name){return renderer.supportsPose(name);},
+    get observedPose(){return renderer.observedPose;},
     get perform() { return renderer.perform; },
     get setListening() { return renderer.setListening; },
     get setActivity() { return renderer.setActivity; },
@@ -77,6 +79,8 @@ export function createRenderer(container, mount = dafeiyu) {
   return {
     draw(pose) { skin.draw(pose); },
     hit(element) { return skin.hit(element); },
+    supportsPose(name){return skin.supportsPose?.(name)??false;},
+    get observedPose(){return skin.observedPose;},
     get perform() { return skin.perform; },
     get setListening() { return skin.setListening; },
     get setActivity() { return skin.setActivity; },

@@ -139,6 +139,7 @@ export function sanitizeSpeech(rawText) {
   if (typeof rawText !== 'string') return '';
   return rawText
     .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
     .replace(/\[cue\??(?::[^\]]*)?\]/gi, '')
     .trim();
 }
@@ -148,8 +149,9 @@ export function sanitizeSpeech(rawText) {
  * Each beat carries `{ text, mood, move? }`, preserving per-paragraph `[mood]`
  * and `[move:...]` cues while auto-splitting long paragraphs into bite-sized bubbles.
  */
-export function speechBeats(rawText, { maxChars = DEFAULT_MAX_CHARS, initialMood = 'calm' } = {}) {
+export function speechBeats(rawText, { maxChars = DEFAULT_MAX_CHARS, initialMood = 'calm', literal = false, trackCues = false } = {}) {
   if (typeof rawText !== 'string') return [];
+  if (literal) return splitParagraph(rawText, maxChars).map(text => ({text, mood:initialMood, literal:true}));
   const normalized = sanitizeSpeech(rawText).replace(/\r\n?/g, '\n').trim();
   if (!normalized) return [];
 
@@ -158,13 +160,15 @@ export function speechBeats(rawText, { maxChars = DEFAULT_MAX_CHARS, initialMood
   let lastMood = initialMood;
 
   for (const para of paragraphs) {
-    const parsed = presentation(para, lastMood);
-    const mood = parsed.mood;
+    const parsed = presentation(para, null);
+    const mood = parsed.mood ?? lastMood;
     lastMood = mood;
     const chunks = splitParagraph(parsed.text, maxChars);
     if (!chunks.length) chunks.push("");
     chunks.forEach((chunk, index) => {
       const beat = { mood, text: chunk };
+      // Only an actual cue renews the expression, never an inherited bubble.
+      if (trackCues && index === 0 && parsed.mood) beat.explicitMood = true;
       if (index === 0 && parsed.act) beat.act = parsed.act;
       if (index === 0 && parsed.move) beat.move = parsed.move;
       beats.push(beat);
@@ -187,4 +191,30 @@ export function beatHoldMs(text, isLast) {
 
 export function speechText(raw){
   return sanitizeSpeech(raw).split(/\r?\n/).map(p=>presentation(p.trim()).text).join('\n').trim();
+}
+
+// The host supplies the original request for both live replies and history.
+// Tokens quoted by the user and code are data, never animation instructions.
+export function replyParts(raw, request = '') {
+  const source = typeof raw === 'string' ? raw.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim() : '';
+  // Some providers serialize a final answer call as text. Never dispatch that text as an action.
+  if (!request.includes('[checked_reply') && /^\[checked_reply\s/.test(source)) {
+    const field = source.match(/^\[checked_reply\s+(?:(?:format="\w+"|maxChars=\d+)\s+)*text=("(?:[^"\\]|\\.)*")(?:\s+(?:format="\w+"|maxChars=\d+))*\]$/);
+    if (field) {
+      try { return {text:JSON.parse(field[1]), literal:true}; } catch {}
+    }
+  }
+  const tokens = source.match(/\[[^\]\n]{1,64}\]|【[^】\n]{1,64}】/g) || [];
+  const quoted = tokens.some(token => request.includes(token));
+  const code = source.includes("```") || /^~~~/m.test(source);
+  let structured = false;
+  if (/^[\[{]/.test(source)) {
+    try { JSON.parse(source); structured = true; } catch {}
+  }
+  if (quoted || code || structured) {
+    const text = source.replace(/^\[(?:calm|joy|curious|blush|sad|wave|平静|开心|好奇|害羞|难过|挥手)\]\s*/i,
+      cue => request.includes(cue.trim()) ? cue : '');
+    return {text, literal:true};
+  }
+  return {text:speechText(source), literal:false};
 }

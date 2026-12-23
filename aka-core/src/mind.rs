@@ -79,7 +79,7 @@ pub enum Decision {
     Share { text: String, evidence: String, quote: String },
     Pursue { id: Option<String>, title: String, progress: String, next: String, status: Option<String> },
     Remember { text: String },
-    Plan { text: String },
+    Plan { text: String, steps: Option<Value>, #[serde(rename="intentionId")] intention: Option<String> },
 }
 
 #[derive(Default)]

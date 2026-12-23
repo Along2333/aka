@@ -14,6 +14,8 @@ pub struct Settings {
     pub session: String,
     pub seconds: Option<u64>,
     sleeping: Option<bool>,
+    #[serde(default)]
+    pub(crate) preserve_bedtime: bool,
     quiet: Option<bool>,
     quiet_from: Option<String>,
     quiet_until: Option<String>,
@@ -46,6 +48,8 @@ pub struct Policy {
     pub sharing: bool,
     day: String,
     used: u32,
+    #[serde(default)]
+    pub(crate) revisit: i64,
     last_attempt: Option<i64>,
     pub(crate) ack: Option<String>,
 }
@@ -62,12 +66,11 @@ impl Default for Policy {
             quiet_from: "22:00".into(),
             quiet_until: "08:00".into(),
             daily_budget: 3,
-            focus_budget: None,
-            shares: 0,
+            focus_budget: None, shares: 0,
             sharing: default_sharing(),
             day: String::new(),
             used: 0,
-            last_attempt: None,
+            last_attempt: None, revisit:0,
             ack: None,
         }
     }
@@ -80,6 +83,7 @@ impl Policy {
             if seconds != 0 && !(60..=86400).contains(&seconds) {
                 return Err("invalid_interval");
             }
+            if seconds!=self.seconds || self.session!=s.session { self.revisit=0; }
             self.seconds = seconds;
             if self.session!=s.session{
                 if self.in_bed(){self.sleeping=false;}
@@ -89,11 +93,9 @@ impl Policy {
         } else if s.session != self.session {
             return Err("wrong_session");
         }
-        if let Some(n) = s.focus_budget {
-            if n > 100 {
-                return Err("invalid_budget");
-            }
-            self.focus_budget = Some(n);
+        if let Some(n)=s.focus_budget {
+            if n>100{return Err("invalid_budget")}
+            self.focus_budget=Some(n);
         }
         if let Some(n) = s.daily_budget {
             if n > 100 {
@@ -102,7 +104,10 @@ impl Policy {
             self.daily_budget = n;
         }
         if let Some(b) = s.sleeping {
-            if !b && self.in_bed(){self.bedtime=None;}
+            if !b && self.in_bed() {
+                if s.preserve_bedtime { return Err("bedtime_active"); }
+                self.bedtime = None;
+            }
             self.sleeping = b;
             self.scheduled_rest=false;
             self.manual_until=chrono::Utc::now().timestamp()+12*3600;
@@ -136,18 +141,24 @@ impl Policy {
                 time >= self.quiet_from || time < self.quiet_until
             }
     }
-    pub fn outreach_available(&self, now: LocalTime) -> bool {
-        self.daily_budget > 0
-            && (self.day != now.date_naive().to_string() || self.shares < self.daily_budget)
+    pub fn outreach_available(&self,now:LocalTime)->bool{
+        self.daily_budget>0 && (self.day!=now.date_naive().to_string() || self.shares<self.daily_budget)
     }
-    pub fn sent(&mut self) {
-        self.shares += 1;
+    #[cfg(test)]
+    pub fn sent(&mut self){ self.shares+=1; }
+    pub fn effective_focus_budget(&self) -> u32 {
+        match self.focus_budget {
+            Some(n) => n,
+            None if self.daily_budget == 0 => 0,
+            None => self.daily_budget.max(12),
+        }
     }
     pub fn budget_exhausted(&self, now: LocalTime) -> bool {
-        let limit = self.focus_budget.unwrap_or(self.daily_budget);
+        let limit = self.effective_focus_budget();
         limit == 0 || (self.day == now.date_naive().to_string() && self.used >= limit)
     }
-    pub fn charge(&mut self, now: LocalTime) -> bool {
+    pub fn charge(&mut self, now: LocalTime) -> bool { self.reserve(now,false) }
+    pub fn reserve(&mut self, now: LocalTime, delegated:bool) -> bool {
         if self.blocked(now) {
             return false;
         }
@@ -157,14 +168,14 @@ impl Policy {
             self.used = 0;
             self.shares = 0;
         }
-        if self.used >= self.focus_budget.unwrap_or(self.daily_budget)
-            || self
+        if self.used >= self.effective_focus_budget()
+            || !delegated && self
                 .last_attempt
                 .is_some_and(|t| now.timestamp() - t < self.seconds as i64)
         {
             return false;
         }
-        self.last_attempt = Some(now.timestamp());
+        if !delegated { self.last_attempt = Some(now.timestamp()); self.revisit=0; }
         self.used += 1;
         true
     }
@@ -204,23 +215,56 @@ impl Policy {
 mod tests {
     use super::*;
     #[test]
+    fn due_review_keeps_daily_limit_without_delaying_private_work() {
+        let t=chrono::DateTime::parse_from_rfc3339("2026-01-01T12:00:00+08:00").unwrap();
+        let mut p=Policy{seconds:1800,focus_budget:Some(3),..Default::default()};
+        assert!(p.charge(t));
+        assert!(!p.charge(t));
+        assert!(p.reserve(t,true));
+        assert!(p.charge(t+chrono::Duration::minutes(30)));
+        assert!(!p.reserve(t+chrono::Duration::minutes(31),true));
+        assert!(!p.reserve(t+chrono::Duration::hours(12),true));
+    }
+    #[test]
     fn focus_can_continue_after_outreach_quota_but_respects_quiet_time() {
-        let mut p = Policy {
-            seconds: 60,
-            daily_budget: 1,
-            focus_budget: Some(2),
-            ..Default::default()
-        };
-        let now = chrono::DateTime::parse_from_rfc3339("2025-01-01T12:00:00+08:00").unwrap();
+        let mut p=Policy {seconds:60,daily_budget:1,focus_budget:Some(2),..Default::default()};
+        let now=chrono::DateTime::parse_from_rfc3339("2025-01-01T12:00:00+08:00").unwrap();
         assert!(p.charge(now));
         assert!(p.outreach_available(now));
         p.sent();
         assert!(!p.outreach_available(now));
-        assert!(p.charge(now + chrono::Duration::minutes(2)));
-        assert!(!p.charge(now + chrono::Duration::minutes(3)));
-        assert!(!p.charge(now + chrono::Duration::hours(12)));
-        assert!(p.charge(now + chrono::Duration::days(1)));
-        assert!(p.outreach_available(now + chrono::Duration::days(1)));
+        assert!(p.charge(now+chrono::Duration::minutes(2)));
+        assert!(!p.charge(now+chrono::Duration::minutes(3)));
+        assert!(!p.charge(now+chrono::Duration::hours(12)));
+        assert!(p.charge(now+chrono::Duration::days(1)));
+        assert!(p.outreach_available(now+chrono::Duration::days(1)));
+    }
+    #[test]
+    fn default_focus_budget_opens_to_twelve_while_daily_zero_disables_and_outreach_stays_three() {
+        let mut p = Policy {
+            seconds: 60,
+            ..Default::default()
+        };
+        assert_eq!(p.effective_focus_budget(), 12);
+        let now = chrono::DateTime::parse_from_rfc3339("2025-01-01T12:00:00+08:00").unwrap();
+        for i in 0..3 {
+            assert!(p.outreach_available(now));
+            assert!(p.charge(now + chrono::Duration::minutes(i * 2)));
+            p.sent();
+        }
+        assert!(!p.outreach_available(now));
+        for i in 3..12 {
+            assert!(p.charge(now + chrono::Duration::minutes(i * 2)));
+        }
+        assert!(p.budget_exhausted(now));
+        assert!(!p.charge(now + chrono::Duration::minutes(30)));
+        let off = Policy {
+            seconds: 60,
+            daily_budget: 0,
+            ..Default::default()
+        };
+        assert_eq!(off.effective_focus_budget(), 0);
+        assert!(off.budget_exhausted(now));
     }
     #[test]
     fn quiet_sleep_and_daily_charges_use_local_midnight() {
@@ -228,6 +272,7 @@ mod tests {
         let mut p = Policy {
             seconds: 60,
             daily_budget: 1,
+            focus_budget: Some(1),
             ..Default::default()
         };
         let day = time("2025-01-01T12:00:00+08:00");

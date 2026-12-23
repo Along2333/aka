@@ -804,16 +804,18 @@ async function createLive2DMount({ model3, rigMeta, rigBin, atlasImg }) {
     let bedOpacity = 0;
     let active = null; // { id, data, t, fadeIn, fadeOut, loop, ending, endT }
 
+    let generation=0, sustained=null, observed='unknown';
     function startMotion(id) {
+      const seq=++generation;
       fetchMotion(id).then(data => {
-        if (!data) return;
+        if (!data || seq!==generation) return;
         active = {
           id,
           data,
           t: 0,
           fadeIn: 0.16,
           fadeOut: 0.26,
-          loop: Boolean(data.Meta?.Loop),
+          loop: sustained===id || Boolean(data.Meta?.Loop),
           ending: false,
           endT: 0,
         };
@@ -821,6 +823,7 @@ async function createLive2DMount({ model3, rigMeta, rigBin, atlasImg }) {
     }
 
     function stopActive() {
+      generation++;
       if (active && !active.ending) {
         active.ending = true;
         active.endT = 0;
@@ -828,7 +831,19 @@ async function createLive2DMount({ model3, rigMeta, rigBin, atlasImg }) {
     }
 
     return {
+      get observedPose(){ return observed; },
+      supportsPose(name){return ['stand','sleep'].includes(name)||names.has(name);},
+      setActivity(name){
+        if(name && !names.has(name))return false;
+        const next=name ? names.get(name) : null;
+        if(sustained===next && next && active?.id===next && !active.ending)return true;
+        sustained=next;
+        observed='unknown';
+        if(next)startMotion(next);else stopActive();
+        return true;
+      },
       perform(name, sleep) {
+        if(sustained)return false;
         const key = names.get(name) ?? names.get(String(name).toLowerCase());
         if (key === 'sleep') {
           sleep(true);
@@ -848,7 +863,7 @@ async function createLive2DMount({ model3, rigMeta, rigBin, atlasImg }) {
         locoGait = gait;
         if (facing === 1 || facing === -1) locoFacing = facing;
         if (gait) startMotion(gait === 'run' ? 'run' : 'walk');
-        else stopActive();
+        else if(sustained) startMotion(sustained); else stopActive();
       },
       setRagdoll(angleDeg) {
         ragdollAngle = Number.isFinite(angleDeg) ? angleDeg : 0;
@@ -865,7 +880,7 @@ async function createLive2DMount({ model3, rigMeta, rigBin, atlasImg }) {
         if (pose.playId !== playId) {
           playId = pose.playId;
           const mapped = CUES[pose.action];
-          if (mapped && !pose.asleep && !pose.held) startMotion(mapped);
+          if (mapped && !sustained && !pose.asleep && !pose.held) startMotion(mapped);
         }
 
         const target = { ...defaults };
@@ -980,6 +995,9 @@ async function createLive2DMount({ model3, rigMeta, rigBin, atlasImg }) {
         }
 
         // Bed transition for sleep
+        observed=held||locoGait?'busy':asleep?'sleep':
+          active && !active.ending && activeWeight>0 && active.id===sustained ? active.id :
+          !active && !sustained?'stand':'unknown';
         bedOpacity = lerp(bedOpacity, asleep ? 1 : 0, 1 - Math.exp(-10 * dt));
 
         // Combine stage kinematics (action motion + airborne drag + ragdoll drop + sleep bed lie)

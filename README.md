@@ -80,6 +80,24 @@ Start-Process ./target/portable/Aka.exe
 
 ## Advanced Guides & Reference
 
+[Desktop chat](aka-core/src/conversation.rs) uses up to six visible turns for pacing and the last three for mood cues and questions. These signals reset after a half-hour pause. With learning enabled, the model can also reference relevant preferences and recent message lengths. [103 fictional examples](aka-core/src/voice-examples.json) illustrate Dafeiyu’s voice. Nine recurring scenes illustrate the core voice. For messages up to 120 characters, the longest matching phrase can supply one rhythm example. Recent matches and previously used lines are skipped. The model also sees the last expressive cue’s distance, word overlap and short-turn runs. Configured personas and explicit style requests take priority. Repeating an explicit expression renews its 45-second hold. Automatic bubble breaks keep the original timer.
+
+During desktop chat, the model can outline two to six steps and show the current step alongside tool activity. With browser access enabled and mounted, consecutive public page reads run in groups of up to three. Duplicate URLs are fetched once per group. A progress update does not schedule future work.
+
+Use `/tasks` to inspect saved plans and `/tasks pause ID`, `/tasks resume ID` or `/tasks cancel ID` to manage them. Personal activities can only wait, move or hold a pose. The activity log separates sampled poses from task progress.
+
+Independent assignments can be scheduled together. Up to three background analyses can run during desktop chat. Movement, poses and messages are verified individually. After a restart, unfinished analysis can run again from the saved step and use additional budget.
+
+Searches can retry with up to two alternate terms from the request. Analysis can use permitted subscription notes. Three consecutive failures to match required text or JSON format block the task for review.
+
+On Windows, enable both screen access and computer control to inspect controls by exact window title during chat. The app asks before editing fields, invoking buttons, selecting items, toggling options or expanding lists. Ambiguous windows, stale controls and user takeover stop the operation. A button press without an observed expected change remains unverified. Background tasks cannot operate these controls.
+
+With learning enabled, planning considers completion, blocks, retries, recovery and elapsed time from visible tasks. When search order is flexible, a better term can move ahead after at least two misses on the primary term and two completed tasks with successful alternative matches. Explicit order is preserved. Withdrawing source evidence or disabling learning removes its influence on future decisions.
+
+Use `/tasks done` to list completed tasks. Use `/tasks export ID` for plain text or `/tasks csv ID` for a rectangular JSON array of rows. The desktop app creates a new file in Documents and reads it back to verify the contents.
+
+Automatic reflection can schedule a follow-up across restarts. Due commitments may bypass the usual reflection interval while respecting rest, quiet hours and budgets. Proactive shares expire after two hours and count toward the daily quota on display confirmation.
+
 <details>
 <summary><strong>Customization: Avatars, Live2D, Personas & Stickers</strong></summary>
 

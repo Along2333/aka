@@ -94,7 +94,9 @@ impl Dialogues {
         db(crate::transcript::init(&tx))?;
         db(tx.commit())?;
         db(crate::routine::init(&conn))?;
+        db(crate::life::init_spans(&conn))?;
         db(crate::daily::init(&conn))?;
+        db(crate::commitments::init(&conn))?;
         db(conn.execute_batch("CREATE TABLE IF NOT EXISTS companion(session TEXT PRIMARY KEY,body TEXT NOT NULL)"))?;
 
         db(conn.execute_batch("CREATE TABLE IF NOT EXISTS unfinished(
@@ -150,7 +152,7 @@ impl Dialogues {
         let previous = policy.session.clone();
         change(&mut policy)?;
         if (!policy.sharing || policy.seconds == 0 || policy.session != previous) && db(tx.table_exists(None, "life_share"))? {
-            db(tx.execute("UPDATE life_share SET body=json_set(body,'$.pending',0) WHERE session=?1 AND json_extract(body,'$.pending')=1", [&previous]))?;
+            db(tx.execute("DELETE FROM life_share WHERE session=?1 AND json_extract(body,'$.pending')=1", [&previous]))?;
         }
         let now = chrono::Utc::now().timestamp();
         if was_sleeping && (!policy.sleeping || previous != policy.session) {
@@ -230,6 +232,11 @@ pub fn save(
     }
     let unfinished = if attached { "recent.unfinished" } else { "unfinished" };
     if history.turns.is_empty() {
+        db(conn.execute(if attached{"DELETE FROM recent.life_choices WHERE session=?1"}else{"DELETE FROM life_choices WHERE session=?1"},[session]))?;
+        if session=="desktop"{
+            db(conn.execute(if attached{"DELETE FROM recent.life_span WHERE session=?1"}else{"DELETE FROM life_span WHERE session=?1"},[session]))?;
+            db(conn.execute(if attached{"DELETE FROM recent.commitments"}else{"DELETE FROM commitments"},[]))?;
+        }
         db(conn.execute(&format!("DELETE FROM {unfinished} WHERE session=?1"),[session]))?;
         let coach=if attached {"recent.companion"}else{"companion"};
         db(conn.execute(&format!("UPDATE {coach} SET body=json_set(body,'$.rows',json('[]')) WHERE session=?1"),[session]))?;

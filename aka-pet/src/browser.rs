@@ -590,7 +590,7 @@ fn get_open_browser(app: &AppHandle) -> Result<Window, Value> {
 }
 
 fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, args: &Value) -> Value {
-    if tool.starts_with("browser_") && !is_browser_enabled() {
+    if (tool.starts_with("browser_") || tool == "douyin_transcribe") && !is_browser_enabled() {
         return json!({
             "ok": false,
             "error": "browser_tool_disabled",
@@ -609,6 +609,12 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
         });
     }
     match tool {
+        "douyin_transcribe" => {
+            let raw = args["url"].as_str().unwrap_or("").trim();
+            emit_status(app, "正在提取并识别抖音视频语音…");
+            let cfg = crate::current_asr_config(app);
+            crate::douyin::transcribe_douyin_link(raw, &cfg)
+        }
         "pet_notify" => {
             if let Some(status) = args["status"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                 emit_status(app, status);
@@ -1113,6 +1119,24 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
             );
             emit_act(app, "take-photo");
             crate::cua::capture_window(title, bring_front)
+        }
+        "cua_controls" => {
+            if !is_screen_view_enabled() || !is_cua_enabled() || crate::takeover::stopped() {
+                return json!({"ok":false,"error":"desktop_permissions_or_takeover"});
+            }
+            match crate::controls::confirmation(args) {
+                Err(error) => return json!({"ok":false,"error":error,"instruction":"Inspect again and supply the exact target and label."}),
+                Ok(Some(question)) => {
+                    let answer = dispatch_browser_tool(app, profile_dir, "pet_ask",
+                        &json!({"question":question,"options":["取消","允许本次操作"]}));
+                    if answer["index"] != 1 || answer["choice"] != "允许本次操作" {
+                        return json!({"ok":false,"error":"user_takeover"});
+                    }
+                }
+                Ok(None) => {}
+            }
+            emit_status(app, "正在核对窗口控件…");
+            crate::controls::run(args)
         }
         "cua_windows" => {
             emit_status(app, "正在查看打开的窗口…");

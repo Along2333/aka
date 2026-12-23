@@ -78,12 +78,16 @@ export function mount(container) {
   const pivot = (key, x, y, angle, sx=1, sy=1, dx=0, dy=0) =>
     set(key, 'transform', `translate(${n(x+dx)} ${n(y+dy)}) rotate(${n(angle)}) scale(${n(sx)} ${n(sy)}) translate(${-x} ${-y})`);
   const show = (key, value) => set(key, 'opacity', n(clamp(value, 0, 1)));
+  let requested, observed="unknown";
   let gait, facing = 0, roll = 0, drag = 0, activity, gesture, started = 0, now = 0;
   return {
     setLocomotion(mode, direction) { gait = mode; facing = direction; },
     setRagdoll(angle) { roll = angle; },
     setDragVelocity(vx) { drag = clamp(vx * .012, -18, 18); },
+    get observedPose(){return observed;},
+    supportsPose(name){return ['stand','sleep'].includes(name)||gestures.has(activityPose[name]||name);},
     setActivity(name) {
+      requested=name;
       if (Object.hasOwn(activityPose,name)) name=activityPose[name];
       if (name && !gestures.has(name)) { activity = null; return false; }
       activity = name;
@@ -100,6 +104,7 @@ export function mount(container) {
       now = p.time;
       if (p.asleep) activity = null;
       if (p.asleep || p.held || now - started >= 1.6) gesture = null;
+      observed=p.held||gait||gesture?'busy':p.asleep?'sleep':activity?requested:'stand';
       const age = now - started;
       const t = p.reduced ? 0 : now;
       const amount = gesture ? Math.min(1, age * 6, (1.6 - age) * 5) : 1;

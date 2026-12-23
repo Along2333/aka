@@ -4,7 +4,15 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 const RETAIN_RECEIPTS: i64 = 256;
-const SHARE_TTL: i64 = 24 * 3600;
+const SHARE_TTL: i64 = 2 * 3600;
+
+pub fn init_spans(db:&Connection)->rusqlite::Result<()>{
+    db.execute_batch("CREATE TABLE IF NOT EXISTS life_span(
+            seq INTEGER PRIMARY KEY, session TEXT NOT NULL, kind TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL, samples INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS span_session ON life_span(session,seq);
+         CREATE TABLE IF NOT EXISTS life_choices(seq INTEGER PRIMARY KEY,session TEXT NOT NULL,started INTEGER NOT NULL,finished INTEGER,outcome TEXT);
+         CREATE INDEX IF NOT EXISTS choice_session ON life_choices(session,seq);")
+}
 
 pub fn init(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
@@ -78,7 +86,8 @@ impl BootObservation {
         if !db(d.0.table_exists(None, "life_clock"))? {
             return Ok(
                 json!({"sessionOpenedAtUnix":self.started,"previousObservationAtUnix":null,
-                "unobservedSecondsBeforeOpen":null,"lastBackgroundAttempt":null,"lastShareQueuedAtUnix":null}),
+                "unobservedSecondsBeforeOpen":null,"recentSamplesNewestFirst":d.spans(session)?,
+                "recentDecisionsNewestFirst":d.choices(session)?,"lastBackgroundAttempt":null,"lastShareQueuedAtUnix":null}),
             );
         }
         let reflection = db(d.0.query_row(
@@ -102,6 +111,8 @@ impl BootObservation {
                 "SELECT kind,started,ended FROM routine WHERE session=?1 ORDER BY started DESC,rowid DESC LIMIT 1",[session],
                 |r|Ok(json!({"activity":r.get::<_,String>(0)?,"startedAtUnix":r.get::<_,i64>(1)?,"endedAtUnix":r.get::<_,Option<i64>>(2)?}))).optional())?,
             "timeBasis":"local runtime observations only; unobserved time is not evidence of activity or rest",
+            "recentSamplesNewestFirst":d.spans(session)?,
+            "recentDecisionsNewestFirst":d.choices(session)?,
             "lastBackgroundAttempt":reflection,
             "lastShareQueuedAtUnix":last_share,
         }))
@@ -124,7 +135,33 @@ impl Dialogues {
         observe(&self.0, at)
     }
 
+    pub fn sample_pose(&self, session:&str, pose:&str, t:i64, continuous:bool)->Result<(), &'static str>{
+        let kind=match pose {
+            "stand"|"ponder"|"look"|"sleep"|"sip-tea"|"write-diary"|"jot-note"|"browse-read"|"watch-video"|"browse-forum"|"music-sway"|"scroll-phone"=>pose,
+            _=>"unknown",
+        };
+        if continuous && db(self.0.execute("UPDATE life_span SET last=?3,samples=samples+1
+            WHERE seq=(SELECT max(seq) FROM life_span WHERE session=?1) AND kind=?2 AND ?3-last BETWEEN 0 AND 12",params![session,kind,t]))?==1 {return Ok(())}
+        db(self.0.execute("INSERT INTO life_span(session,kind,first,last,samples) VALUES(?1,?2,?3,?3,1)",params![session,kind,t]))?;
+        db(self.0.execute("DELETE FROM life_span WHERE session=?1 AND seq <= (SELECT seq FROM life_span WHERE session=?1 ORDER BY seq DESC LIMIT 1 OFFSET 512)",[session]))?;
+        Ok(())
+    }
+
+    fn spans(&self, session:&str)->Result<Vec<Value>, &'static str>{
+        let mut q=db(self.0.prepare("SELECT kind,first,last,samples FROM life_span WHERE session=?1 ORDER BY seq DESC LIMIT 12"))?;
+        let rows=db(q.query_map([session],|r|Ok(json!({"pose":r.get::<_,String>(0)?,"firstUnix":r.get::<_,i64>(1)?,"lastUnix":r.get::<_,i64>(2)?,"samples":r.get::<_,i64>(3)?}))))?;
+        db(rows.collect())
+    }
+
+    fn choices(&self, session:&str)->Result<Vec<Value>, &'static str>{
+        let mut q=db(self.0.prepare("SELECT started,finished,outcome FROM life_choices WHERE session=?1 ORDER BY seq DESC LIMIT 8"))?;
+        let rows=db(q.query_map([session],|r|Ok(json!({"startedUnix":r.get::<_,i64>(0)?,"finishedUnix":r.get::<_,Option<i64>>(1)?,"outcome":r.get::<_,Option<String>>(2)?}))))?;
+        db(rows.collect())
+    }
+
     pub fn start_background(&self, session: &str, at: i64) -> Result<(), &'static str> {
+        db(self.0.execute("INSERT INTO life_choices(session,started) VALUES(?1,?2)",params![session,at]))?;
+        db(self.0.execute("DELETE FROM life_choices WHERE session=?1 AND seq <= (SELECT seq FROM life_choices WHERE session=?1 ORDER BY seq DESC LIMIT 1 OFFSET 256)",[session]))?;
         db(self.0.execute(
             "INSERT INTO life_reflection VALUES(?1,?2,NULL,NULL) ON CONFLICT(session)
              DO UPDATE SET started=excluded.started,finished=NULL,outcome=NULL",
@@ -140,6 +177,7 @@ impl Dialogues {
         when: i64,
         outcome: &str,
     ) -> Result<(), &'static str> {
+        db(self.0.execute("UPDATE life_choices SET finished=max(started,?3),outcome=?4 WHERE seq=(SELECT max(seq) FROM life_choices WHERE session=?1) AND started=?2 AND finished IS NULL",params![session,at,when,outcome]))?;
         db(self.0.execute(
             "UPDATE life_reflection SET finished=max(started,?3), outcome=?4 WHERE session=?1 AND started=?2 AND finished IS NULL",
             params![session,at,when,outcome],
@@ -161,7 +199,7 @@ impl Dialogues {
             Ok(
                 if value["pending"] != true
                     || created > now
-                    || now.saturating_sub(created) > SHARE_TTL
+                    || now.saturating_sub(created) >= SHARE_TTL
                 {
                     Value::Null
                 } else {
@@ -186,6 +224,9 @@ impl Dialogues {
             receipt["key"].as_str().ok_or("invalid_share_receipt")?
         );
         let text = text_key(receipt["reply"].as_str().unwrap_or_default());
+        // Only confirmed deliveries and manual shares participate in durable deduplication.
+        db(tx.execute("DELETE FROM life_share WHERE session=?1 AND json_extract(body,'$.pending')=1 AND
+            (created<=?2 OR id=?3)", params![session,now-SHARE_TTL,self.policy()?.ack]))?;
         let added=db(tx.execute("INSERT INTO life_share(session,id,dedup,created,body)
             SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS(SELECT 1 FROM life_share WHERE session=?1 AND json_extract(body,'$.textKey')=?6)
             ON CONFLICT(dedup) DO NOTHING",params![session,id,dedup,now,receipt.to_string(),text]))?;
@@ -212,6 +253,7 @@ impl Dialogues {
         let time=now.parse::<crate::notes::LocalTime>().map_err(|_|"invalid_share_receipt")?;
         let mut state=crate::companion::State::load(self,session,time)?;
         state.sent(time.timestamp());
+        state.record(time,"delivered","");
         let updated=serde_json::to_string(&state).map_err(|_|"companion_storage")?;
         let reply = pending["reply"]
             .as_str()
@@ -245,15 +287,18 @@ impl Dialogues {
         crate::dialogue::save(&tx, session, &h, false)?;
         db(tx.execute("INSERT OR REPLACE INTO companion(session,body) VALUES(?1,?2)",params![session,updated]))?;
         db(tx.execute(
-            "UPDATE autonomy SET body=json_set(body,'$.ack',?1) WHERE id=1",
-            [id],
+            "UPDATE autonomy SET body=json_set(body,'$.ack',?1,'$.shares',
+                CASE WHEN json_extract(body,'$.day')=?2 THEN coalesce(json_extract(body,'$.shares'),0)+1 ELSE 1 END,
+                '$.used', CASE WHEN json_extract(body,'$.day')=?2 THEN json_extract(body,'$.used') ELSE 0 END,
+                '$.day',?2) WHERE id=1",
+            params![id,time.date_naive().to_string()],
         ))?;
         db(tx.commit())
     }
 
     pub fn shared_keys(&self, session: &str) -> Result<Vec<String>, &'static str> {
         let mut stmt = db(self.0.prepare(
-            "SELECT json_extract(body,'$.key') FROM life_share WHERE session=?1 ORDER BY seq DESC",
+            "SELECT json_extract(body,'$.key') FROM life_share WHERE session=?1 AND coalesce(json_extract(body,'$.pending'),0)=0 ORDER BY seq DESC",
         ))?;
         let rows = db(stmt.query_map([session], |r| r.get::<_, String>(0)))?;
         db(rows.collect())
@@ -353,6 +398,33 @@ pub fn text_key(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fresh_profile_reports_observed_poses_before_first_chat(){
+        let dir=tempfile::tempdir().unwrap();
+        let d=Dialogues::open(&dir.path().join("dialogue.sqlite3")).unwrap();
+        let boot=BootObservation::open(&d,100).unwrap();
+        d.sample_pose("desktop","look",101,false).unwrap();
+        assert_eq!(boot.facts(&d,"desktop").unwrap()["recentSamplesNewestFirst"][0]["pose"],"look");
+    }
+    #[test]
+    fn samples_split_at_gaps_and_decisions_survive_an_interrupted_successor() {
+        let dir=tempfile::tempdir().unwrap();
+        let d=Dialogues::open(&dir.path().join("dialogue.sqlite3")).unwrap();
+        for (t,continuous) in [(1,false),(4,true),(29,true),(30,false)]{
+            d.sample_pose("desktop","stand",t,continuous).unwrap();
+        }
+        let spans=d.spans("desktop").unwrap();
+        assert_eq!(spans.len(),3);
+        assert_eq!(spans[2]["samples"],2);
+        d.observe_life(30).unwrap();
+        d.start_background("desktop",31).unwrap();
+        d.finish_background("desktop",31,32,"silent").unwrap();
+        d.start_background("desktop",33).unwrap();
+        let choices=d.choices("desktop").unwrap();
+        assert!(choices[0]["outcome"].is_null());
+        assert_eq!(choices[1]["outcome"],"silent");
+        assert!(d.choices("other").unwrap().is_empty());
+    }
     #[test]
     fn boot_gaps_are_observations_and_interrupted_attempts_are_not_completed() {
         let dir = tempfile::tempdir().unwrap();

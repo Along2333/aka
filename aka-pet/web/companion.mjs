@@ -1,3 +1,4 @@
+import {lifeRows} from './life.mjs';
 import {companionLabels} from './companion-strings.mjs';
 
 export function createCompanion(root,request,openSheet){
@@ -115,7 +116,12 @@ export function createCompanion(root,request,openSheet){
     makeSection('projects',[...(st.projects||[]),...(st.selfModel?.interests||[]),...(st.seeds||[])].map(p=>row(p.title||p.topic,[p.note,p.progressNotes?.at(-1),p.nextStep].filter(Boolean).join('\n'))));
     makeSection('notes',st.notes.map(n=>row((n.note.term||n.title)+' · '+n.note.note,[n.note.day,({corroborated:L.agree,conflict:L.conflict,corrected:L.corrected})[n.status]||L.uncertain,n.note.context,n.note.quote,n.url,n.at&&date(n.at),...(n.peers||[]).map(p=>(p.relation==='supports'?L.agree:L.conflict)+' · '+p.url)].join('\n'),actions(n,n.note.note,true))));
     const events={localRead:L.read,localStudy:L.study,localFile:L.notes,read:L.read,study:L.study,review:L.review,pursue:L.work,failed:L.error,read_failed:L.error,interrupted:L.pause,say:L.mode,silent:L.review,grow:L.changed};
-    makeSection('events',st.log.slice(0,50).map(l=>row(events[l.kind]||L.events,date(l.at))));
+    const zh=document.documentElement.lang.startsWith('zh');
+    Object.assign(events,zh?{queued:'等待分享',delivered:'已展示分享',plan:'已安排活动',stand:'站立',sleep:'休息',look:'观望',ponder:'思考','browse-read':'阅读姿势','sip-tea':'喝茶','jot-note':'记录姿势','write-diary':'日记姿势'}:{queued:'Queued',delivered:'Displayed',plan:'Planned'});
+    if(!zh)events.taskStates={ready:'Ready',running:'Running',review:'Under review',blocked:'Blocked',asking:'Awaiting confirmation',paused:'Paused',cancelled:'Cancelled',done:'Completed'};
+    const timeline=lifeRows(st,events).map(l=>row(l.label,date(l.at)+(l.end?' – '+date(l.end):'')));
+    if(st.nextReflection)timeline.unshift(row(zh?'下次检查思考条件':'Next check',date(st.nextReflection)));
+    makeSection('events',timeline);
     const form=element('form','group');
     form.id='growthForm';
     const input=(name,type,label,min,max)=>{

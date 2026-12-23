@@ -99,6 +99,8 @@ enum Command {
         energy: Option<f32>,
         #[serde(default, rename = "moodLabel")]
         mood_label: Option<String>,
+        #[serde(default)]
+        cause: Option<String>,
         #[serde(default, rename = "currentFocus")]
         current_focus: Option<String>,
     },
@@ -170,7 +172,18 @@ impl Idle {
     }
 }
 
+const MAX_REVIEWS: usize = 3;
+
+struct Review {
+    plan: crate::commitments::Plan,
+    revision: i64,
+    reading_version: Option<u64>,
+    handle: tokio::task::JoinHandle<Reply>,
+}
+
 pub struct Runtime {
+    reviews: Vec<Review>,
+    dispatch_at: Instant,
     directory: PathBuf,
     mind: Mind,
     idle: Option<Idle>,
@@ -184,6 +197,8 @@ pub struct Runtime {
     alarms: AlarmStore,
     queue: VecDeque<Job>,
     pending_probe: Option<u32>,
+    observed:Value,
+    resume_minutes:Option<u64>,
 }
 
 impl Runtime {
@@ -195,7 +210,9 @@ impl Runtime {
         Some(Idle {
             session: policy.session.clone(),
             delay,
-            next: Instant::now() + delay,
+            next: Instant::now() + if policy.revisit>0 {
+                Duration::from_secs((policy.revisit-chrono::Utc::now().timestamp()).clamp(5,86400) as u64)
+            } else {delay},
             multiplier: 1,
         })
     }
@@ -211,6 +228,7 @@ impl Runtime {
         let boot=crate::life::BootObservation::open(&dialogues,chrono::Utc::now().timestamp())?;
         if model.is_ok(){boot.resume_rest(&dialogues)?;}
         dialogues.sync_bed(store.local_time(chrono::Utc::now())?)?;
+
         Ok(Self {
             directory: dir.into(),
             mind: Mind::default(),
@@ -229,6 +247,8 @@ impl Runtime {
             alarms: AlarmStore::open(dir),
             queue: VecDeque::new(),
             pending_probe: None,
+            observed:Value::Null, resume_minutes:None,
+            reviews: vec![], dispatch_at: Instant::now(),
         })
     }
 
@@ -297,6 +317,7 @@ impl Runtime {
         arousal: Option<f32>,
         energy: Option<f32>,
         mood_label: Option<String>,
+        cause: Option<String>,
         current_focus: Option<String>,
     ) -> Reply {
         let now = self.store.local_time(chrono::Utc::now())?;
@@ -340,7 +361,7 @@ impl Runtime {
                 }))
             }
             "update_affect" => {
-                st.update_affect(valence, arousal, energy, mood_label, current_focus, now);
+                st.update_affect(valence, arousal, energy, mood_label, current_focus, cause, now);
                 let new_rev = st.commit(&mut self.store, rev)?;
                 Ok(json!({
                     "ok": true,
@@ -356,6 +377,9 @@ impl Runtime {
         if settings.seconds.is_some_and(|s| s > 0) {
             self.model.as_ref().map_err(|e| *e)?;
         }
+        if settings.preserve_bedtime {
+            self.dialogues.sync_bed(self.store.local_time(chrono::Utc::now())?)?;
+        }
         let policy = self.dialogues.update_policy(|p| p.configure(settings))?;
         self.idle = Self::timer(&policy);
         Ok(json!(policy))
@@ -368,7 +392,6 @@ impl Runtime {
             if pending["pending"]==true && pending["id"]==id {
                 let now=self.store.local_time(chrono::Utc::now())?;
                 self.dialogues.confirm_share(&pending,&now.to_rfc3339())?;
-                self.dialogues.update_policy(|p| { p.sent(); Ok(()) })?;
                 return Ok(json!({"accepted":id}));
             }
             self.dialogues
@@ -377,7 +400,7 @@ impl Runtime {
         }
         let now = self.store.local_time(chrono::Utc::now())?;
         let frontier_blocked = FrontierState::load(&self.store)?.1.proactive_blocked_at(now).is_some();
-        if !policy.sharing || policy.blocked(now) || frontier_blocked || pending.is_null() || !Companion::load(&self.dialogues,&policy.session,now)?.available(now.timestamp()) {
+        if !policy.sharing || !policy.outreach_available(now) || policy.blocked(now) || frontier_blocked || pending.is_null() || !Companion::load(&self.dialogues,&policy.session,now)?.available(now.timestamp()) {
             return Ok(json!(null));
         }
         let ctx = self.mind.context(&mut self.store, "")?;
@@ -491,6 +514,7 @@ impl Runtime {
                     arousal,
                     energy,
                     mood_label,
+                    cause,
                     current_focus,
                 }) => self.handle_frontier(
                     &action,
@@ -499,6 +523,7 @@ impl Runtime {
                     arousal,
                     energy,
                     mood_label,
+                    cause,
                     current_focus,
                 ),
                 Ok(Command::Autonomy(settings)) => {
@@ -529,7 +554,36 @@ impl Runtime {
                 }) => self.store.write(revision, documents),
                 Ok(Command::Daily{session,action})=>{
                     let tick=action["op"]=="tick";
-                    if action["op"]=="bedtime" && session=="desktop"{
+                    if session=="desktop" && action["op"]=="offline"{
+                        for review in self.reviews.drain(..) { review.handle.abort(); }
+                        self.observed=Value::Null;cancel=active.is_some_and(|j|j.automatic);
+                        crate::commitments::event(&self.dialogues,"offline",chrono::Utc::now().timestamp()).map(|_|json!({}))
+                    }else if session=="desktop" && matches!(action["op"].as_str(),Some("tasks"|"pulse")){
+                        let now=chrono::Utc::now().timestamp();
+                        if self.observed.is_null(){
+                            crate::commitments::event(&self.dialogues,"online",now)?;
+                            self.observed=json!({});
+                        }
+                        if action["op"]=="pulse"{
+                            self.dialogues.sample_pose(&session,action["pose"].as_str().unwrap_or("unknown"),now,self.observed["observedAt"].is_number())?;
+                            self.observed=json!({"pose":action["pose"],"move":action["move"],"busy":action["busy"],"awake":action["awake"],"idle":action["idle"],"supportedPoses":action["supportedPoses"]});
+                            self.observed["observedAt"]=json!(now);
+                            if !action["holding"].is_string() && !crate::commitments::pending(&self.dialogues)?{
+                                return self.output.reply(Some(id),crate::commitments::event(&self.dialogues,"pulse",now).map(|_|json!({}))).map(|_|false)
+                            }
+                        }
+                        self.mind.context(&mut self.store,"").and_then(|ctx|{
+                            if action["op"]=="tasks"{
+                                if action["control"].is_string()&&active.is_some_and(|j|j.automatic){cancel=true;}
+                                let mut view = crate::commitments::manage(&self.dialogues,&action,&ctx.visibility,now)?;
+                                for task in view["tasks"].as_array_mut().into_iter().flatten() {
+                                    task["processing"] = json!(self.reviews.iter().any(|r|
+                                        task["id"] == r.plan.id && task["revision"] == r.plan.revision));
+                                }
+                                Ok(view)
+                            }else{crate::commitments::tick(&self.dialogues,&action,&ctx.visibility,now,&ctx.data.unwrap_or_default()["intentions"])}
+                        })
+                    }else if action["op"]=="bedtime" && session=="desktop"{
                         self.store.local_time(chrono::Utc::now()).and_then(|now|{
                             let status=self.dialogues.bed_status(now)?;
                             if status["bedtimeActive"]==true && active.is_some_and(|j|j.automatic){cancel=true;}
@@ -549,6 +603,14 @@ impl Runtime {
                                 if matches!(action["op"].as_str(),Some("save"|"dropNote"|"fixNote")){self.dialogues.purge_subscriptions(&session)?;}
                                 let planner=Companion::load(&self.dialogues,&session,now)?;
                                 x["agenda"]=planner.agenda_view(&mut self.store,&view,self.permissions.browser,&self.dialogues.policy()?,now,&session)?;
+                                x["lifeToday"]=self.boot.facts(&self.dialogues,&session)?;
+                                if session=="desktop" && action["op"]=="get" {
+                                    let tasks=crate::commitments::context(&self.dialogues,&view)?;
+                                    x["activityLog"]=Value::Array(tasks["tasks"].as_array().into_iter().flatten()
+                                        .filter(|p|p["last"]["at"].is_i64())
+                                        .map(|p|json!({"at":p["last"]["at"],"goal":p["goal"],"state":p["state"],"origin":p["origin"]})).collect());
+                                }
+                                x["nextReflection"]=self.idle.as_ref().map(|i|json!(now.timestamp()+i.next.saturating_duration_since(Instant::now()).as_secs() as i64)).unwrap_or(Value::Null);
                                 x["agenda"]["unobservedSeconds"]=self.boot.facts(&self.dialogues,&session)?["unobservedSecondsBeforeOpen"].clone();
                                 if let Ok((_,mut f))=FrontierState::load(&self.store){
                                     f.affect.decay_to(now);
@@ -666,6 +728,7 @@ impl Runtime {
             tokio::select! {
                 biased;
                 result = &mut response => return Ok(result),
+                _ = tokio::time::sleep_until(self.dispatch_at) => self.dispatch().await,
                 message = rx.recv() => match message {
                     Some(msg) => {
                         if self.accept(msg, Some(job))? || (job.automatic && !self.queue.is_empty()) {
@@ -696,6 +759,7 @@ impl Runtime {
         let end=chrono::Utc::now().timestamp();
         if matches!(job.source, Source::Reflection) && !matches!(result,Err("idle_blocked")){
             let outcome=match &result {
+                Ok(v) if v["deliveryId"].is_string()=>"queued",
                 Ok(v)=>v["action"].as_str().unwrap_or("silent"),
                 Err("cancelled"|"interrupted"|"revision_conflict")=>"interrupted",
                 Err(_)=>"failed",
@@ -769,6 +833,23 @@ impl Runtime {
         }
         Ok(())
     }
+    async fn writing_ready(&mut self, job:&Job, rx:&mut mpsc::Receiver<Inbox>, proposal:&Value,
+        receipt:Option<&str>, meter:Option<&crate::reading::Meter>, revision:i64)->Result<bool,&'static str>{
+        if !proposal["steps"].as_array().is_some_and(|steps|steps.iter().any(|s|matches!(s["value"].as_str(),Some("write-diary"|"jot-note")))){
+            return Ok(true)
+        }
+        let Some(id)=receipt else{return Ok(false)};
+        let (rev,st)=FrontierState::load(&self.store)?;
+        if revision!=rev{return Err("revision_conflict")}
+        let Some(entry)=st.self_model.diary.iter().find(|e|e.id==id) else{return Ok(false)};
+        let input=json!({"goal":proposal.get("goal").unwrap_or(&proposal["text"]),"savedText":entry.text});
+        let model=self.model.clone()?;
+        let check=timeout_at(job.deadline,model.review_work(input,meter));
+        let ok=self.wait_for_model(job,rx,check).await?.unwrap_or(false);
+        if self.store.revision()?!=revision{return Err("revision_conflict")}
+        Ok(ok)
+    }
+
     async fn run_turn(&mut self, job: &Job, rx: &mut mpsc::Receiver<Inbox>, attempts: &mut Vec<Value>, at:i64) -> Reply {
         if Instant::now() >= job.deadline {
             return Err("model_timeout");
@@ -795,7 +876,7 @@ impl Runtime {
             self.dialogues.capture_input(&job.session,&format!("aka:{}",job.source_id),&job.occurred.to_rfc3339(),
                 crate::notes::split_input(&job.text).1,job.images.len())?;
         }
-        if job.automatic && history.turns.is_empty() && context.data.is_none() {
+        if job.automatic && self.observed["observedAt"].as_i64().is_none_or(|t|at-t>20) && history.turns.is_empty() && context.data.is_none() {
             let (_,st)=FrontierState::load(&self.store)?;
             if st.projects.is_empty() && st.seeds.is_empty() && st.discoveries.is_empty() && st.self_model.interests.is_empty(){
                 let state=Companion::load(&self.dialogues,&job.session,job.occurred)?;
@@ -857,7 +938,10 @@ impl Runtime {
                 }
             }
             if let Some(fields)=fview["selfModel"].as_object_mut(){
-                fields.remove("recentDiary");
+                if let Some(entries)=fields.remove("recentDiary"){
+                    let receipts:Vec<_>=entries.as_array().into_iter().flatten().filter(|entry|context.visibility.allows(&entry.to_string())).map(|entry|json!({"savedAt":entry["createdAt"]})).collect();
+                    fields.insert("diaryReceipts".into(),json!(receipts));
+                }
                 for value in fields.values_mut(){
                     if let Some(items)=value.as_array_mut(){items.retain(|v|context.visibility.allows(&v.to_string()));}
                     else if !context.visibility.allows(&value.to_string()){*value=Value::Null;}
@@ -921,10 +1005,31 @@ impl Runtime {
         let allow_share=reflecting && (!job.automatic || policy.outreach_available(now_local)) && (!job.automatic || companion.available(now_local.timestamp())) && policy.sharing && policy.pending(&self.dialogues)?.is_null();
         let data=context.data.get_or_insert_with(||json!({"lookups":[]}));
         data["localTime"]=json!(now_local.to_rfc3339());
-        if job.session=="desktop" && policy.bedtime.is_some(){
+        if job.session=="desktop"{
             data["bedtime"]=self.dialogues.bed_status(now_local)?;
         }
         data["runtimeObservations"]=observations;
+        if job.session=="desktop" {
+            if self.observed.is_null() && matches!(job.source,Source::User) {
+                crate::commitments::event(&self.dialogues,"online",now_local.timestamp())?;
+                self.observed=json!({});
+            }
+            data["commitments"]=crate::commitments::context(&self.dialogues,&context.visibility)?;
+            data["commitments"]["desktop"]=self.observed.clone();
+            if let Some(tasks)=data["commitments"]["tasks"].as_array_mut(){
+                for task in tasks {
+                    task["processing"] = json!(self.reviews.iter().any(|r| task["id"] == r.plan.id));
+                    let mut timeline=task.as_object_mut().unwrap().remove("evidenceNewestFirst").unwrap();
+                    timeline.as_array_mut().unwrap().reverse();
+                    for event in timeline.as_array_mut().into_iter().flatten(){
+                        if let Some(t)=event["at"].as_i64().and_then(|t|chrono::DateTime::from_timestamp(t,0)){
+                            event["localTime"]=json!(t.with_timezone(now_local.offset()).to_rfc3339());
+                        }
+                    }
+                    task["timeline"]=timeline;
+                }
+            }
+        }
         if !local_step.is_null(){data["localStudyProgress"]=local_step;}
         let mut web_data=false;
         let mut fetched_web=false;
@@ -935,6 +1040,10 @@ impl Runtime {
         }
         data["personalActivity"]=crate::companion::activity(&data["frontier"],now_local,companion.available(now_local.timestamp()));
         data["learningAllowed"]=json!(companion.config.learning);
+        if companion.config.learning && job.session == "desktop" {
+            data["strategyEvidence"] = crate::commitments::strategies(&self.dialogues,
+                &context.visibility, &job.text, "", now_local.timestamp())?;
+        }
         data["companionship"]=companion.context(&context.visibility,now_local.timestamp(),&job.text);
         if reflecting && companion.config.learning && companion.last_review!=companion.day {
             data["reviewDue"]=Companion::evidence(&self.dialogues,&job.session,&context.visibility,now_local.timestamp())?;
@@ -944,6 +1053,12 @@ impl Runtime {
             data["shareSources"]=json!(crate::life::candidates(data,&seen,&context.visibility));
         }
         self.dialogues.enrich(&job.session,data,now_local,&context.visibility,self.permissions.browser)?;
+        if job.session == "desktop" && matches!(job.source, Source::User)
+            && job.archive_ids.is_empty() && job.resume_id.is_none() {
+            data["conversationSignals"] = crate::conversation::frame(
+                data, &history, &context.visibility, crate::notes::split_input(&job.text).1,
+            );
+        }
         let relevance=if job.automatic{
             let rules=crate::outreach::Relevance::load(&self.dialogues,&job.session,&companion,&context.visibility,now_local)?;
             rules.rank(&mut data["shareSources"]);
@@ -952,9 +1067,16 @@ impl Runtime {
             }
             Some(rules)
         }else{None};
-        web_data |= data["shareSources"].as_array().is_some_and(|rows|rows.iter().any(|r|r["kind"]=="post"));
+        let has_untrusted_post_share = data["shareSources"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|r| r["kind"] == "post"));
+        let personal_available=reflecting && job.session=="desktop" && !web_data
+            && self.observed["observedAt"].as_i64().is_some_and(|at|now_local.timestamp()-at<=20)
+            && !data["commitments"]["tasks"].as_array().into_iter().flatten().any(|p|p["origin"]=="self" && matches!(p["state"].as_str(),Some("ready"|"running"|"review")));
+        if personal_available { data["personalDecisionAvailable"]=json!(true); }
         let lookup_enabled = matches!(job.source, Source::User) && context.data.is_some();
         let effective_perms = if reflecting {
+            // Hard invariant: background reflection NEVER allows CUA, terminal, phone, or screen capture.
             ToolPermissions {
                 browser: self.permissions.browser,
                 screen_view: false,
@@ -991,18 +1113,28 @@ impl Runtime {
             };
 
         let started = chrono::Utc::now().timestamp();
-        let step_limit = if reflecting { agent::FOCUS_STEPS } else { agent::MAX_AGENT_STEPS };
-        let mut nudges: usize = 0;
-        let mut has_open_step = false;
+        let step_limit=if reflecting {agent::FOCUS_STEPS} else {agent::MAX_AGENT_STEPS};
+        let mut nudges=0;
+        let mut has_open_step=false;
+        let mut diary_receipt=None;
         let mut agent_steps: usize = 0;
         let mut tool_limit_noticed = false;
         let mut format_retries: usize = 0;
+        let mut reply_contract: Option<Value> = None;
         let mut reads = 0;
         let mut entry = None;
         let mut topic_changes = None;
         let mut turn_traces: Vec<(String, String)> = Vec::new();
         let mut local_receipt=false;
-        let reply = loop {
+        let mut repaired_args=false;
+        let mut work=crate::work::Plan::default();
+        let can_plan=job.session=="desktop" && matches!(job.source,Source::User)
+            && job.archive_ids.is_empty() && job.resume_id.is_none() && agent_enabled;
+        let mut pending_plan=None;
+        let mut batch = Vec::new();
+        let mut repaired_group = false;
+        let mut repaired_plan=false;
+        let reply = 'response: loop {
             if agent_steps==0 && reads==0 && job.session=="desktop" && matches!(job.source,Source::User)
                 && job.images.is_empty() && job.archive_ids.is_empty() && job.resume_id.is_none(){
                 if let Some(receipt)=self.dialogues.bed_request(crate::notes::split_input(&job.text).1,now_local)?{
@@ -1035,6 +1167,60 @@ impl Runtime {
                 }
                 None
             };
+            let mut active_tools_owned=active_tools_owned;
+            if job.session!="desktop" || !matches!(job.source,Source::User) || !job.archive_ids.is_empty(){
+                if let Some(tools)=&mut active_tools_owned{tools.retain(|tool|tool["function"]["name"]!="commitment");}
+            }
+            if personal_available && !web_data {
+                if let Some(tools)=&mut active_tools_owned {
+                    tools.push(json!({"type":"function","function":{
+                        "name":"personal_activity","description":"Choose and start your own private desktop activity. The host persists, verifies and resumes these steps. Use alone after any local tools. Writing requires a reviewed self_model_update diary_text saved in this turn. Use pose with durationSeconds. Supported poses: stand, ponder, sleep, look, sip-tea, browse-read, write-diary, jot-note. Use an existing personal intention ID when applicable. No user task, messages, data access or external actions.",
+                        "parameters":{"type":"object","additionalProperties":false,"required":["goal","steps"],"properties":{
+                            "goal":{"type":"string"},"intentionId":{"type":"string"},
+                            "steps":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["kind"],"properties":{
+                                "kind":{"type":"string","enum":["pose","move","wait"]},"value":{"type":"string"},"durationSeconds":{"type":"integer","minimum":1},"until":{"type":"string"},"at":{"type":"string"},"when":{"type":"string","enum":["idle","awake","online"]}
+                            }}}
+                        }}
+                    }}));
+                }
+            }
+            let can_report=job.session=="desktop" && matches!(job.source,Source::User) && !web_data && job.resume_id.is_none() && job.archive_ids.is_empty()
+                && context.data.as_ref().is_some_and(|d|d["commitments"]["tasks"].as_array().is_some_and(|t|!t.is_empty()));
+            if can_report {
+                if let Some(tools)=&mut active_tools_owned{
+                    tools.push(json!({"type":"function","function":{
+                        "name":"activity_record","description":"Answer a retrospective request for exact progress, first observation, deviations or recovery of an activity. Choose the matching ID from commitments.tasks. Request several records together when needed. Do not mix with other tools.",
+                        "parameters":{"type":"object","required":["id"],"additionalProperties":false,"properties":{"id":{"type":"string"}}}
+                    }}));
+                }
+            }
+            if job.session == "desktop" && matches!(job.source, Source::User)
+                && extra_messages.is_empty() && job.resume_id.is_none()
+            {
+                if let Some(tools) = &mut active_tools_owned {
+                    agent::defer_specialists(tools);
+                }
+            }
+            let can_check = job.session == "desktop" && matches!(job.source, Source::User)
+                && !web_data && !job.stream && job.resume_id.is_none();
+            if can_check {
+                if let Some(tools) = &mut active_tools_owned {
+                    tools.push(json!({"type":"function","function":{
+                        "name":"checked_reply",
+                        "description":"Deliver a final answer directly under an explicit format constraint. Use alone for strict JSON, one sentence, one line or a character limit. Supply exactly the requested text, without cues. Never schedules or executes actions.",
+                        "parameters":{"type":"object","additionalProperties":false,"required":["text","format"],
+                        "properties":{"text":{"type":"string"},"format":{"type":"string","enum":["json","sentence","line","text"]},"maxChars":{"type":"integer","minimum":1}}}
+                    }}));
+                }
+            }
+            if reply_contract.is_some() {
+                if let Some(tools) = &mut active_tools_owned {
+                    tools.retain(|t| t["function"]["name"] == "checked_reply");
+                }
+            }
+            if can_plan && reply_contract.is_none() {
+                if let Some(tools)=&mut active_tools_owned {tools.push(crate::work::schema());}
+            }
             let active_tools = active_tools_owned.as_deref();
             let model_turn = {
                 let generation = model.generate(
@@ -1066,7 +1252,7 @@ impl Runtime {
                         if !extra_messages.is_empty() && format_retries == 0 =>
                     {
                         format_retries += 1;
-                        agent_steps = agent::MAX_AGENT_STEPS;
+                        agent_steps = step_limit;
                         tool_limit_noticed = true;
                         extra_messages.push(json!({
                             "role": "user",
@@ -1106,26 +1292,256 @@ impl Runtime {
                     assistant_message,
                     calls,
                 } => {
+                    if agent_steps>=step_limit{return Err("tool_limit")}
+                    if calls.iter().any(|call|!call.arguments.is_object()){
+                        if repaired_args {return Err("invalid_model_response")}
+                        repaired_args=true;
+                        // Reject the entire batch before any effects, so a repair cannot repeat a write.
+                        extra_messages.push(assistant_message);
+                        for call in calls{
+                            let error=if call.arguments.is_object(){"batch_not_executed"}else{"invalid_arguments"};
+                            extra_messages.push(json!({"role":"tool","tool_call_id":call.id,
+                                "content":json!({"ok":false,"error":error,"executed":false,
+                                  "hint":"Nothing in this batch ran. Resubmit with a JSON object for each call."}).to_string()}));
+                        }
+                        agent_steps+=1;
+                        continue;
+                    }
+                    if job.session == "desktop" && matches!(job.source, Source::User)
+                        && job.resume_id.is_none() && job.archive_ids.is_empty() && !web_data
+                        && calls.iter().any(|c| c.name == "commitment")
+                        && calls.iter().any(|c| c.name != "commitment")
+                        && calls.iter().all(|c| matches!(c.name.as_str(),
+                            "commitment" | "work_plan" | "memory_search" | "workspace_catalog" |
+                            "history_search" | "get_time" | "activity_record" | "load_specialists"))
+                    {
+                        if repaired_group || agent_steps + 1 >= step_limit {
+                            break 'response "未能把资料查询和后台安排分开，这组任务没有保存。".into();
+                        }
+                        repaired_group = true;
+                        extra_messages.push(assistant_message);
+                        for call in &calls {
+                            extra_messages.push(json!({"role":"tool","tool_call_id":call.id,
+                                "content":"No calls ran. Resubmit ONLY commitment create calls for all delegated goals together. Put future searches inside those steps. Omit required, reading and format on lookup."}));
+                        }
+                        agent_steps += 1;
+                        continue 'response;
+                    }
+                    if reply_contract.is_some() || calls.iter().any(|c| c.name == "checked_reply") {
+                        if calls.first().is_none_or(|c| c.name != "checked_reply") { return Err("invalid_model_response"); }
+                        if !can_check || calls.len() != 1 { return Err("invalid_reply_source"); }
+                        let mut contract = reply_contract.take().unwrap_or_else(|| calls[0].arguments.clone());
+                        if !contract.is_object() { return Err("invalid_model_response"); }
+                        contract["text"] = calls[0].arguments["text"].clone();
+                        match agent::checked_reply(&contract) {
+                            Ok(text) => break 'response text,
+                            Err(reason) if format_retries == 0 && agent_steps + 1 < step_limit => {
+                                reply_contract = Some(contract);
+                                format_retries += 1;
+                                agent_steps += 1;
+                                extra_messages.push(assistant_message);
+                                extra_messages.push(json!({"role":"tool","tool_call_id":calls[0].id,
+                                    "content":json!({"error":reason,"instruction":"Correct the answer to satisfy the original constraint. Do not repeat any actions."}).to_string()}));
+                                continue 'response;
+                            }
+                            Err(_) => return Err("invalid_model_response"),
+                        }
+                    }
+                    if calls.iter().any(|c|c.name=="activity_record"){
+                        if !can_report || calls.len() > 12 || calls.iter().any(|c| c.name != "activity_record") {
+                            return Err("invalid_task_source");
+                        }
+                        extra_messages.push(assistant_message);
+                        for call in &calls {
+                            let id = call.arguments["id"].as_str().unwrap_or_default();
+                            let content = match crate::commitments::activity_record(&self.dialogues, &context.visibility, id, now_local.offset()) {
+                                Ok(record) => json!({"ok":true,"record":record,"instruction":"Summarize verified progress naturally. Avoid raw logs."}),
+                                Err("unknown_task") => json!({"ok":false,"error":"unknown_task"}),
+                                Err(e) => return Err(e),
+                            };
+                            extra_messages.push(json!({"role":"tool","tool_call_id":call.id,"content":content.to_string()}));
+                        }
+                        agent_steps += 1;
+                        continue 'response;
+                    }
+                    let mut private_plan=None;
+                    if let Some(activity)=calls.iter().find(|c|c.name=="personal_activity"){
+                        if !personal_available || web_data {return Err("invalid_task_source")}
+                        let args=&activity.arguments;
+                        let proposal=json!({"action":"plan","text":args["goal"],"steps":args["steps"],"intentionId":args["intentionId"]});
+                        if calls.len()==1 {
+                            let mut problem=crate::commitments::repair_reason(&self.dialogues,&proposal,&context.visibility,diary_receipt.is_some(),chrono::Utc::now().timestamp());
+                            if problem.is_none() && !self.writing_ready(job,rx,&proposal,diary_receipt.as_deref(),meter.as_ref(),context.revision).await?{
+                                problem=Some("saved_text_does_not_fulfill_goal");
+                            }
+                            if let Some(reason)=problem{
+                                if nudges>=2{return Err(reason)}
+                                extra_messages.push(assistant_message);
+                                extra_messages.push(json!({"role":"tool","tool_call_id":activity.id,"content":json!({"error":reason,"saved":false}).to_string()}));
+                                extra_messages.push(json!({"role":"user","content":crate::model_text::REPAIR_ACTIVITY}));
+                                nudges+=1;
+                                agent_steps+=1;
+                                continue;
+                            }
+                            break 'response proposal.to_string()
+                        }
+                        if calls.iter().filter(|c|c.name=="personal_activity").count()!=1 || calls.iter().any(|c|!matches!(c.name.as_str(),"daily_reflection"|"self_model_update"|"personal_activity"|"project_update")){
+                            if nudges>=2{return Err("invalid_task_source")}
+                            extra_messages.push(assistant_message);
+                            for c in &calls {extra_messages.push(json!({"role":"tool","tool_call_id":c.id,"content":"Mixed batch rejected. Nothing executed. Resubmit permitted calls separately."}));}
+                            nudges+=1;
+                            agent_steps+=1;
+                            continue;
+                        }
+                        private_plan=Some(proposal);
+                    }
+                    if calls.iter().any(|c|c.name=="commitment"){
+                        if job.session!="desktop" || !matches!(job.source,Source::User) || job.resume_id.is_some() || !job.archive_ids.is_empty() || web_data{return Err("invalid_task_source")}
+                        if calls.len() > 1 {
+                            if pending_plan.is_some() || calls.len() > 12 || calls.iter().any(|c|
+                                c.name != "commitment" || match c.arguments.get("op") {
+                                    Some(op) => op != "create",
+                                    None => c.arguments.get("id").is_some(),
+                                }) {
+                                return Err("invalid_task_source");
+                            }
+                            let mut receipts = Vec::new();
+                            for c in &calls {
+                                match crate::commitments::prepare(&self.dialogues, &c.arguments,
+                                    crate::notes::split_input(&job.text).1, &job.source_id,
+                                    chrono::Utc::now().timestamp(), &context.visibility) {
+                                    Ok((p, msg)) => {
+                                        receipts.push(msg);
+                                        batch.push(p);
+                                    }
+                                    Err(e) => {
+                                        batch.clear();
+                                        if !repaired_plan && agent_steps + 1 < step_limit {
+                                            repaired_plan = true;
+                                            agent_steps += 1;
+                                            extra_messages.push(assistant_message);
+                                            for item in &calls {
+                                                let detail = json!({"error":e,"invalidCall":c.id,
+                                                    "instruction":"Nothing was saved. Repair and resubmit all independent create calls together. Use exact quotes and no invented waits.",
+                                                    "guidance":crate::model_text::REPAIR_TASK});
+                                                extra_messages.push(json!({"role":"tool","tool_call_id":item.id,"content":detail.to_string()}));
+                                            }
+                                            continue 'response;
+                                        }
+                                        break 'response "这组任务没有保存，请核对任务内容和执行条件。".into();
+                                    }
+                                }
+                            }
+                            local_receipt = true;
+                            break 'response receipts.join("\n");
+                        }
+                        if pending_plan.is_some() {
+                            extra_messages.push(assistant_message);
+                            extra_messages.push(json!({
+                                "role": "tool",
+                                "tool_call_id": calls[0].id,
+                                "content": json!({"ok": true, "alreadyScheduled": true, "instruction": "Already scheduled in this turn. Reply naturally to the user now."}).to_string()
+                            }));
+                            agent_steps += 1;
+                            continue 'response;
+                        }
+                        local_receipt=true;
+                        match crate::commitments::prepare(&self.dialogues,&calls[0].arguments,crate::notes::split_input(&job.text).1,&job.source_id,chrono::Utc::now().timestamp(),&context.visibility){
+                            Ok((mut p,msg))=>{
+                                let args=&calls[0].arguments;
+                                if args["op"]=="self" && !self.writing_ready(job,rx,args,diary_receipt.as_deref(),meter.as_ref(),context.revision).await?{
+                                    if nudges>=2 {break 'response "文字尚未核验，未登记书写活动。".into()}
+                                    extra_messages.push(assistant_message);
+                                    extra_messages.push(json!({"role":"tool","tool_call_id":calls[0].id,"content":"Writing not verified. Save the actual text with self_model_update diary_text before scheduling."}));
+                                    nudges+=1;
+                                    agent_steps+=1;
+                                    local_receipt=false;
+                                    continue
+                                }
+                                p.link_writing(diary_receipt.clone())?;
+                                pending_plan=Some(p);
+                                if args["op"]=="self" {
+                                    local_receipt=false;
+                                    extra_messages.push(assistant_message);
+                                    extra_messages.push(json!({
+                                        "role": "tool",
+                                        "tool_call_id": calls[0].id,
+                                        "content": json!({
+                                            "ok": true,
+                                            "saved": true,
+                                            "receipt": msg,
+                                            "instruction": "Your self-activity is scheduled. Reply naturally in your own voice without reciting the raw receipt template or calling commitment again."
+                                        }).to_string()
+                                    }));
+                                    agent_steps += 1;
+                                    continue 'response;
+                                }
+                                break 'response msg;
+                            }
+                            Err(e @ ("incomplete_delivery"|"invalid_step_time"|"invalid_steps"|"unsupported_step"|"missing_user_quote")) if !repaired_plan && agent_steps+1<step_limit=>{
+                                repaired_plan=true;
+                                local_receipt=false;
+                                agent_steps+=1;
+                                extra_messages.push(assistant_message);
+                                extra_messages.push(json!({"role":"tool","tool_call_id":calls[0].id,"content":json!({"error":e,"guidance":crate::model_text::REPAIR_TASK}).to_string()}));
+                                continue 'response;
+                            }
+                            Err(e)=>break 'response format!("这次安排没有保存（{e}）。请确认目标、时间和允许的操作。")
+                        }
+                    }
                     extra_messages.push(assistant_message);
                     let mut tool_images: Vec<(String, String)> = Vec::new();
-                    for mut call in calls {
+                    // Keep the original assistant/tool id order even when the I/O overlaps.
+                    let mut reads_ready=VecDeque::new();
+                    let mut calls=calls.into_iter();
+                    while let Some(mut call)=calls.next() {
                         if web_data{return Err("read_only_content")}
                         if job.resume_id.is_some(){return Err("resume_text_only")}
                         self.controls(job, rx)?;
                         if self.store.revision()? != context.revision {
                             return Err("revision_conflict");
                         }
+                        if call.name=="work_plan" {
+                            let result=if can_plan && !reflecting {
+                                work.update(&call.arguments)
+                            } else {json!({"error":"plan_not_available"})};
+                            if result["ok"]==true {
+                                attempts.push(json!({"tool":"work_plan","current":result["current"],
+                                    "total":result["steps"].as_array().map(Vec::len),"displayOnly":true}));
+                                if let (Some(b),Some(label))=(bridge.as_ref(),work.label()) {
+                                    let args=json!({"status":label});
+                                    let _=tokio::time::timeout(Duration::from_millis(250),b.call("pet_notify",&args)).await;
+                                }
+                            }
+                            extra_messages.push(json!({"role":"tool","tool_call_id":call.id,"content":result.to_string()}));
+                            continue;
+                        }
+                        if call.name=="personal_activity" && private_plan.is_some(){
+                            extra_messages.push(json!({"role":"tool","tool_call_id":call.id,"content":"Pending validation after local tools. Not yet scheduled."}));
+                            continue;
+                        }
                         if reflecting && !agent::background_tool_allowed(&call.name, effective_perms) {
                             extra_messages.push(json!({"role":"tool","tool_call_id":call.id,
                                 "content":json!({"ok":false,"error":"private_reflection_only"}).to_string()}));
                             continue;
                         }
-                        if reflecting && fetched_web && matches!(call.name.as_str(), "memory_remember" | "daily_reflection") {
+                        let tainted_external = has_untrusted_post_share || fetched_web;
+                        if reflecting
+                            && tainted_external
+                            && matches!(
+                                call.name.as_str(),
+                                "memory_remember"
+                                    | "daily_reflection"
+                                    | "memory_plan"
+                                    | "companion_learn"
+                                    | "relationship_candidate"
+                            )
+                        {
                             extra_messages.push(json!({"role":"tool","tool_call_id":call.id,
                                 "content":json!({"ok":false,"error":"untrusted_web_read_only"}).to_string()}));
                             continue;
                         }
-                        if reflecting && fetched_web {
+                        if reflecting && tainted_external {
                             tag_untrusted_web_args(&call.name, &mut call.arguments);
                         }
                         if call.name=="companion_learn" || call.name=="daily_reflection" {
@@ -1141,6 +1557,12 @@ impl Runtime {
                             }else{Err("no_user_message")};
                             extra_messages.push(json!({"role":"tool","tool_call_id":call.id,"content":result.unwrap_or_else(|e|json!({"error":e})).to_string()}));
                             continue
+                        }
+                        if call.name == "load_specialists" {
+                            // The next round rebuilds schemas with the same permission gates.
+                            extra_messages.push(json!({"role":"tool","tool_call_id":call.id,
+                                "content":"Specialist schemas available next round. No action has been performed."}));
+                            continue;
                         }
                         if call.name == "tools_mount" {
                             let res = agent::mount_tool_groups(
@@ -1172,8 +1594,38 @@ impl Runtime {
                         if matches!(job.source,Source::User) {
                             self.dialogues.track_step(&job.session,&job.source_id,&call.name,None)?;
                         }
+                        let mut diary_rejected=false;
+                        if call.name=="self_model_update" && call.arguments["diary_text"].is_string() {
+                            let facts=context.data.as_ref().unwrap_or(&Value::Null);
+                            let review=json!({"draft":call.arguments["diary_text"],"time":facts["localTime"],"observations":facts["commitments"],"routine":facts["routine"],"current":context.current_message,
+                                "recentUserMessages":history.turns.iter().rev().filter(|turn|matches!(turn.source,Source::User)&&turn.references.iter().all(|id|context.visibility.active.contains(id))&&turn.memory_id.as_ref().is_none_or(|id|context.visibility.active.contains(id))&&context.visibility.allows(&turn.text)).take(3).map(|turn|turn.text.chars().take(400).collect::<String>()).collect::<Vec<_>>()});
+                            let check=timeout_at(job.deadline,model.review_diary(review,meter.as_ref()));
+                            if !self.wait_for_model(job,rx,check).await?.unwrap_or(false){
+                                diary_rejected=true;
+                                let fields=call.arguments.as_object_mut().unwrap();
+                                fields.remove("diary_text");
+                                if fields.is_empty(){
+                                    extra_messages.push(json!({"role":"tool","tool_call_id":call.id,"content":r#"{"ok":false,"error":"diary_not_verified","saved":false}"#}));
+                                    continue;
+                                }
+                            }
+                            if self.store.revision()?!=context.revision{return Err("revision_conflict")}
+                        }
                         let tool_start = chrono::Utc::now().timestamp();
-                        let (mut output, image) = timeout_at(
+                        let (mut output,image)=if call.name=="web_fetch" && !reflecting
+                            && effective_perms.browser && mounted_perms.browser {
+                            if reads_ready.is_empty(){
+                                let mut group=vec![call.clone()];
+                                let count=crate::work::read_group(calls.as_slice()).min(2);
+                                group.extend_from_slice(&calls.as_slice()[..count]);
+                                let batch=timeout_at(job.deadline,crate::work::fetch_group(&group));
+                                reads_ready=self.wait_for_model(job,rx,batch).await?
+                                    .map_err(|_|"model_timeout")?.into();
+                                self.controls(job,rx)?;
+                                if self.store.revision()?!=context.revision{return Err("revision_conflict")}
+                            }
+                            (reads_ready.pop_front().ok_or("missing_read_receipt")?,None)
+                        }else{timeout_at(
                             job.deadline,
                             agent::execute_tool(
                                 &call.name,
@@ -1187,7 +1639,7 @@ impl Runtime {
                             ),
                         )
                         .await
-                        .map_err(|_| "model_timeout")?;
+                        .map_err(|_| "model_timeout")?};
                         if self.permissions.browser && call.name=="game_glossary" && call.arguments["action"]=="search" {
                             let query=call.arguments["query"].as_str().unwrap_or("").to_lowercase();
                             let extra=Companion::load(&self.dialogues,&job.session,now_local)?.glossary(&context.visibility);
@@ -1199,14 +1651,20 @@ impl Runtime {
                                 }
                             }
                         }
+                        if diary_rejected {
+                            let mut receipt:Value=serde_json::from_str(&output).map_err(|_|"invalid_receipt")?;
+                            receipt["diary"]="not_verified".into();
+                            output=receipt.to_string();
+                        }
                         let receipt: Value = serde_json::from_str(&output).unwrap_or(Value::Null);
-                        if call.name == "project_update" && receipt["ok"] == true {
+                        if call.name=="project_update" && receipt["ok"]==true {
                             has_open_step = call.arguments["steps"].as_array().is_some_and(|steps| {
                                 steps.iter().any(|s| s["status"].as_str() == Some("in_progress"))
                             });
                         }
-                        if reflecting && call.name == "web_fetch" {
-                            fetched_web = true;
+                        if call.name=="self_model_update" && receipt["ok"]==true && receipt["updated"].as_array().is_some_and(|a|a.iter().any(|v|v=="diary")){
+                            let (_,st)=FrontierState::load(&self.store)?;
+                            diary_receipt=st.self_model.diary.last().filter(|e|Some(e.text.as_str())==call.arguments["diary_text"].as_str().map(str::trim)).map(|e|e.id.clone());
                         }
                         let mut step = json!({"tool": call.name, "ok": receipt["ok"].as_bool()});
                         if receipt["dismissed"] == true { step["dismissed"] = json!(true); }
@@ -1217,6 +1675,9 @@ impl Runtime {
                         self.controls(job, rx)?;
                         if call.name=="browser_snapshot" && self.permissions.browser && matches!(job.source,Source::User) {
                             self.dialogues.observe_post(&job.session,&receipt,now_local,&context.visibility);
+                        }
+                        if reflecting && call.name == "web_fetch" {
+                            fetched_web = true;
                         }
                         if call.name=="browser_snapshot" {
                             web_data=true;
@@ -1313,27 +1774,91 @@ impl Runtime {
                             ]
                         }));
                     }
+                    if let Some(plan)=private_plan {
+                        if crate::commitments::repair_reason(&self.dialogues,&plan,&context.visibility,diary_receipt.is_some(),chrono::Utc::now().timestamp()).is_none()
+                            && self.writing_ready(job,rx,&plan,diary_receipt.as_deref(),meter.as_ref(),context.revision).await?{
+                            break 'response plan.to_string()
+                        }
+                        extra_messages.push(json!({"role":"user","content":crate::model_text::REPAIR_ACTIVITY}));
+                    }
                     agent_steps += 1;
                     continue;
                 }
+                ModelTurn::Reply(reply) if reply_contract.is_some() => {
+                    let mut contract = reply_contract.take().unwrap();
+                    contract["text"] = json!(reply);
+                    break 'response agent::checked_reply(&contract).map_err(|_| "invalid_model_response")?;
+                }
                 ModelTurn::Reply(reply) => reply,
             };
-            if nudges < 2 && agent_steps < step_limit && !web_data && (!spoken || reflecting) && !local_receipt {
+            let mut missing_work=false;
+            if personal_available && !web_data && reply.trim_start().starts_with('{') {
+                if let Ok(d)=serde_json::from_str::<Value>(&reply){
+                    if d["action"]=="plan" && d["steps"].is_array(){
+                        missing_work=!self.writing_ready(job,rx,&d,diary_receipt.as_deref(),meter.as_ref(),context.revision).await?;
+                        if missing_work && (nudges>=2 || agent_steps>=step_limit){return Err("writing_not_verified")}
+                    }
+                }
+            }
+            if nudges<2 && agent_steps<step_limit && !web_data && (!spoken || reflecting) && !local_receipt {
+                let decision=serde_json::from_str::<Value>(&reply).unwrap_or_default();
+                let repair=personal_available && decision["action"]=="plan" && decision["steps"].is_array()
+                    && crate::commitments::repair_reason(&self.dialogues,&decision,&context.visibility,diary_receipt.is_some(),chrono::Utc::now().timestamp()).is_some();
+                let idle=job.automatic && personal_available && nudges==0 && attempts.is_empty() && decision["action"]=="silent" && !decision["resumeAfterMinutes"].is_u64();
+                let has_active_focus_work = reflecting && context.data.as_ref().is_some_and(|d| {
+                    d["frontier"]["projects"]
+                        .as_array()
+                        .is_some_and(|arr| arr.iter().any(|p| p["status"].as_str() == Some("active")))
+                        || d["frontier"]["seeds"]
+                            .as_array()
+                            .is_some_and(|arr| !arr.is_empty())
+                });
+                let boundary_blocked = context
+                    .data
+                    .as_ref()
+                    .is_some_and(|d| !d["frontier"]["proactiveBlockedNow"].is_null());
+                let sleepy = context
+                    .data
+                    .as_ref()
+                    .and_then(|d| d["frontier"]["affect"]["energy"].as_f64())
+                    .is_some_and(|e| e < 0.30);
+                let focus_nudge = reflecting && !decision["resumeAfterMinutes"].is_u64()
+                    && !personal_available
+                    && agent_enabled
+                    && agent_steps == 0
+                    && nudges == 0
+                    && has_active_focus_work
+                    && !boundary_blocked
+                    && !sleepy
+                    && matches!(serde_json::from_str::<Decision>(&reply), Ok(Decision::Silent {}) | Err(_));
                 let open_step_stall = !reflecting && agent_enabled && has_open_step
                     && agent_steps > 0 && job.archive_ids.is_empty() && job.resume_id.is_none()
                     && !reply.trim_start().starts_with('{')
                     && reply.trim().chars().count() < 96
                     && !reply.contains(['？', '?']);
-                let promised = !reflecting && agent_enabled && job.archive_ids.is_empty() && job.resume_id.is_none()
-                    && !reply.trim_start().starts_with('{')
-                    && (crate::model_text::unfinished(&reply) || open_step_stall);
-                if promised {
-                    extra_messages.push(json!({"role": "assistant", "content": reply}));
-                    extra_messages.push(json!({"role": "user", "content": crate::model_text::FINISH}));
-                    nudges += 1;
-                    agent_steps += 1;
+                let promised=!reflecting && agent_enabled && job.archive_ids.is_empty() && job.resume_id.is_none()
+                    && !reply.trim_start().starts_with('{') && (crate::model_text::unfinished(&reply) || open_step_stall);
+                if idle || repair || promised || missing_work || focus_nudge {
+                    extra_messages.push(json!({"role":"assistant","content":reply}));
+                    let nudge_text = if promised {
+                        crate::model_text::FINISH
+                    } else if focus_nudge {
+                        crate::model_text::FOCUS_NUDGE
+                    } else {
+                        crate::model_text::REPAIR_ACTIVITY
+                    };
+                    extra_messages.push(json!({"role":"user","content":nudge_text}));
+                    nudges+=1;
+                    agent_steps+=1;
                     continue;
                 }
+            }
+            if job.automatic && reflecting && format_retries==0 && agent_steps==0 && reflection_decision(&reply).0.is_err(){
+                format_retries+=1;
+                agent_steps=step_limit;
+                tool_limit_noticed=true;
+                extra_messages.push(json!({"role":"user","content":crate::model_text::REPAIR_DECISION}));
+                continue;
             }
             if web_data && !reflecting && reply.trim_start().starts_with('{'){
                 let value=serde_json::from_str::<Value>(&reply).map_err(|_|"read_only_content")?;
@@ -1347,6 +1872,24 @@ impl Runtime {
                     return Err("invalid_memory_entry");
                 }
                 if let Ok(mut value) = parsed {
+                    if let Some(id)=value["activity_record"]["id"].as_str().filter(|_|can_report) {
+                        local_receipt=true;
+                        break crate::commitments::activity_record(&self.dialogues,&context.visibility,id,now_local.offset())?;
+                    }
+                    if let Some(args)=value.get("commitment"){
+                        if job.session!="desktop" || !matches!(job.source,Source::User) || job.resume_id.is_some() || !job.archive_ids.is_empty() || web_data{return Err("invalid_task_source")}
+                        local_receipt=true;
+                        match crate::commitments::prepare(&self.dialogues,args,crate::notes::split_input(&job.text).1,&job.source_id,chrono::Utc::now().timestamp(),&context.visibility){
+                            Ok((mut p,msg))=>{
+                                if args["op"]=="self" && !self.writing_ready(job,rx,args,diary_receipt.as_deref(),meter.as_ref(),context.revision).await?{
+                                    break "文字尚未核验，未登记书写活动。".into()
+                                }
+                                p.link_writing(diary_receipt.clone())?;
+                                pending_plan=Some(p);break msg;
+                            }
+                            Err(e)=>break format!("这次安排没有保存（{e}）。请确认目标、时间和允许的操作。")
+                        }
+                    }
                     if let Some(request) = value
                         .as_object_mut()
                         .and_then(|o| o.remove("memory_request"))
@@ -1411,16 +1954,31 @@ impl Runtime {
             if self.dialogues.load(&job.session)?.revision != history.revision {
                 return Err("session_conflict");
             }
-            let decision = match serde_json::from_str::<Decision>(&reply) {
+            let (parsed,minutes)=reflection_decision(&reply);
+            if job.automatic && !web_data && parsed.is_ok(){self.resume_minutes=minutes;}
+            let decision = match parsed {
                 Ok(d) => d,
                 Err(_) if agent_steps > 0 => Decision::Silent {},
                 Err(_) => return Err("invalid_reflection"),
             };
-            if web_data && !matches!(decision,Decision::Share{..}|Decision::Silent{}){
-                return Ok(json!({"action":"silent","reason":"read_only_content"}))
+            if web_data && !matches!(decision, Decision::Share { .. } | Decision::Silent {}) {
+                return Ok(json!({"action":"silent","reason":"read_only_content"}));
             }
-            if fetched_web && !matches!(decision, Decision::Silent{} | Decision::Pursue{..} | Decision::Plan{..}) {
-                return Ok(json!({"action":"silent","reason":"untrusted_web_read_only"}))
+            if has_untrusted_post_share
+                && !matches!(
+                    decision,
+                    Decision::Share { .. } | Decision::Silent {} | Decision::Pursue { .. }
+                )
+            {
+                return Ok(json!({"action":"silent","reason":"read_only_content"}));
+            }
+            if fetched_web
+                && !matches!(
+                    decision,
+                    Decision::Silent {} | Decision::Pursue { .. } | Decision::Plan { .. }
+                )
+            {
+                return Ok(json!({"action":"silent","reason":"untrusted_web_read_only"}));
             }
             let decision=match decision{
                 Decision::Share{text,evidence:key,quote}=>{
@@ -1437,7 +1995,7 @@ impl Runtime {
             match decision {
                 Decision::Share{..}=>unreachable!(),
                 Decision::Pursue{id,title,mut progress,next,status}=>{
-                    if fetched_web {
+                    if has_untrusted_post_share || fetched_web {
                         progress = tag_untrusted_web_text(&progress, 600);
                     }
                     if progress.trim().is_empty() || [&title,&progress,&next].iter().any(|s|s.chars().count()>600 || !context.visibility.allows(s)){
@@ -1523,7 +2081,22 @@ impl Runtime {
                     flush_recent_actions(&mut self.store, &turn_traces, now_local);
                     return Ok(json!({"action":"remember","saved":result["saved"]}));
                 }
-                Decision::Plan { text } => {
+                Decision::Plan { text, steps:Some(steps), intention } => {
+                    if !personal_available {
+                        return Ok(json!({"action":"silent","reason":"desktop_unavailable"}));
+                    }
+
+                    let now=self.store.local_time(chrono::Utc::now())?;
+                    if job.automatic && self.dialogues.sync_bed(now)?.blocked(now) {
+                        return Ok(json!({"action":"silent","reason":"idle_blocked"}));
+                    }
+                    let current=self.mind.context(&mut self.store,"")?;
+                    let intents=current.data.unwrap_or_default();
+                    let p=crate::commitments::schedule_personal(diary_receipt,&self.dialogues,&text,steps,intention,&intents["intentions"],now.timestamp(),&current.visibility)?;
+                    flush_recent_actions(&mut self.store, &turn_traces, now_local);
+                    return Ok(json!({"action":"plan","saved":p.id}));
+                }
+                Decision::Plan { text, steps:None, .. } => {
                     let result = self.mind.apply(
                         &mut self.store,
                         Action::Plan {
@@ -1615,6 +2188,7 @@ impl Runtime {
         if let Some(receipt)=share {
             let Some(rev)=self.dialogues.reserve_share(&job.session,chrono::Utc::now().timestamp(),&receipt,(!job.automatic).then_some(&history))?
             else{return Ok(json!({"action":"silent","reason":"already_shared"}))};
+
             response["revision"]=json!(if job.automatic {history.revision}else{rev});
             response["evidence"]=evidence;
         } else if let Some(docs) = documents {
@@ -1627,7 +2201,7 @@ impl Runtime {
                 send(json!({"v":VERSION,"id":job.id,"delta":reply}))?;
             }
         } else {
-            response["revision"] = json!(self.dialogues.save(&job.session, &history)?);
+            response["revision"] = json!(if let Some(p)=pending_plan{crate::commitments::commit(&self.dialogues,&history,&p)?}else if !batch.is_empty(){crate::commitments::commit_many(&self.dialogues,&history,&batch)?}else{self.dialogues.save(&job.session, &history)?});
             if job.stream && wrapped {
                 send(json!({"v":VERSION,"id":job.id,"delta":reply}))?;
             }
@@ -1644,6 +2218,232 @@ impl Runtime {
             response["action"] = json!("say");
         }
         Ok(response)
+    }
+
+    async fn dispatch(&mut self) {
+        if let Err(e) = self.pump().await {
+            eprintln!("commitment: {e}");
+        }
+        self.dispatch_at = Instant::now() + Duration::from_secs(1);
+    }
+
+    async fn pump(&mut self) -> Result<(), &'static str> {
+        if !self.reviews.is_empty() {
+            let now = self.store.local_time(chrono::Utc::now())?;
+            let policy = self.dialogues.sync_bed(now)?;
+            let revision = self.store.revision()?;
+            for i in (0..self.reviews.len()).rev() {
+                let r = &self.reviews[i];
+                let revoked = if let Some(version) = r.reading_version {
+                    !self.permissions.browser || Companion::load(&self.dialogues, "desktop", now)?.version != version
+                } else { false };
+                if revoked || policy.session != "desktop" || policy.blocked(now)
+                    || revision != r.revision || !crate::commitments::current(&self.dialogues, &r.plan)?
+                {
+                    self.reviews.swap_remove(i).handle.abort();
+                } else if r.handle.is_finished() {
+                    let r = self.reviews.swap_remove(i);
+                    let result = r.handle.await.unwrap_or(Err("review_failed"));
+                    self.finish_review(r.plan, result)?;
+                }
+            }
+        }
+        for _ in 0..MAX_REVIEWS {
+            let count = self.reviews.len();
+            if count >= MAX_REVIEWS { break; }
+            self.follow_up()?;
+            if count == self.reviews.len() { break; }
+        }
+        Ok(())
+    }
+
+    fn follow_up(&mut self) -> Result<(), &'static str> {
+        if !crate::commitments::pending(&self.dialogues)? {
+            return Ok(());
+        }
+        let now = self.store.local_time(chrono::Utc::now())?;
+        let t = now.timestamp();
+        let policy = self.dialogues.sync_bed(now)?;
+        if policy.session != "desktop"
+            || self.observed["observedAt"]
+                .as_i64()
+                .is_none_or(|at| t - at > 20)
+        {
+            return Ok(());
+        }
+        let running = self.reviews.iter().map(|r| r.plan.id.as_str()).collect::<Vec<_>>();
+        let candidates = crate::commitments::candidates(&self.dialogues, t, &self.observed, &running)?;
+        if candidates.is_empty() { return Ok(()); }
+        let ctx = self.mind.context(&mut self.store, "")?;
+        let Some(mut p) = candidates.into_iter().find(|p| p.visible(&ctx.visibility)) else {
+            return Ok(());
+        };
+        let step = p.steps[p.index].clone();
+        let ctx = self.mind.context(&mut self.store, &step.value)?;
+        if p.state != "review" && matches!(step.kind.as_str(), "lookup" | "history") {
+            let learn = Companion::load(&self.dialogues, "desktop", now)?.config.learning;
+            let order = p.search_order(&self.dialogues, &ctx.visibility, learn)?;
+            for (attempt, index) in order.into_iter().enumerate() {
+                let query = if index == 0 { &step.value } else { &step.alternatives[index - 1] };
+                let read = (|| -> Reply {
+                    let result = if step.kind == "lookup" {
+                        let list = crate::workspace::catalog(
+                            &mut self.store,
+                            &ctx.visibility,
+                            query,
+                            None,
+                            0,
+                            false,
+                            "",
+                        )?;
+                        let mut found = vec![];
+                        for row in list["items"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|r| r["private"] == false)
+                            .take(3)
+                        {
+                            let item = crate::workspace::catalog(
+                                &mut self.store,
+                                &ctx.visibility,
+                                "",
+                                row["id"].as_str(),
+                                0,
+                                true,
+                                "",
+                            )?;
+                            if let Some(s) = item["items"][0]["text"].as_str().filter(|s| !s.is_empty())
+                            {
+                                found.push(json!({"title":row["title"],"id":row["id"],"excerpt":s.chars().take(550).collect::<String>()}));
+                            }
+                        }
+                        json!(found)
+                    } else {
+                        let mut hits = vec![];
+                        self.dialogues.search_history(
+                            &self.directory,
+                            "desktop",
+                            json!({"source":"aka","query":query}),
+                            &ctx.visibility,
+                            &mut hits,
+                        )?;
+                        json!(hits)
+                    };
+                    Ok(result)
+                })();
+                let Ok(result) = read else {
+                    p.fail(t, "读取失败，等待重试");
+                    return p.save(&self.dialogues.0);
+                };
+                let hit = result.as_array().is_some_and(|a| !a.is_empty());
+                p.searched(t, index, hit);
+                if !hit {
+                    if attempt < step.alternatives.len() { continue; }
+                    p.stop(t, "review", "没有找到可核对的资料，需重新规划")
+                } else {
+                    let excerpt = result.to_string().chars().take(2400).collect::<String>();
+                    p.result = format!(
+                        "{}\n{}",
+                        excerpt,
+                        p.result.chars().take(2400).collect::<String>()
+                    );
+                    p.advance(t, if index == 0 { "已读取匹配资料" } else { "已通过备用关键词读取匹配资料" })
+                }
+                break;
+            }
+            return p.save(&self.dialogues.0);
+        }
+        if policy.blocked(now) || policy.budget_exhausted(now) || self.model.is_err() {
+            let why = if policy.seconds == 0 {
+                "自动思考已关闭，请开启后继续或手动处理"
+            } else if policy.budget_exhausted(now) {
+                "今日自主思考预算已用完"
+            } else {
+                "等待休息结束或连接恢复"
+            };
+            if !p.reason.contains(why) {
+                p.reason = format!("{} {}", p.reason.chars().take(140).collect::<String>(), why);
+                p.reported = false;
+            }
+            p.next = t + 20;
+            p.save(&self.dialogues.0)?;
+            return Ok(());
+        }
+        let model = self.model.clone()?;
+        let meter = crate::reading::Meter {
+            path: self.directory.join("dialogue.sqlite3"),
+            session: "desktop".into(),
+            now,
+        };
+        let history = self.dialogues.load("desktop")?;
+        let recent=history.turns.iter().rev().filter(|turn|matches!(turn.source,Source::User)&&turn.references.iter().all(|id|ctx.visibility.active.contains(id))&&turn.memory_id.as_ref().is_none_or(|id|ctx.visibility.active.contains(id))&&ctx.visibility.allows(&turn.text)&&ctx.visibility.allows(&turn.reply)).take(5)
+            .map(|turn|json!({"user":turn.text.chars().take(400).collect::<String>(),"reply":turn.reply.chars().take(300).collect::<String>()})).collect::<Vec<_>>();
+        let st = Companion::load(&self.dialogues, "desktop", now)?;
+        let mut data = json!({"localTime":now.to_rfc3339(),"task":p.prompt(),"recentNewestFirst":recent,"memory":ctx.data,
+            "otherPlans":crate::commitments::context(&self.dialogues,&ctx.visibility)?["tasks"],
+            "presence":crate::commitments::presence(&self.dialogues)?,"desktop":self.observed,
+            "preferences":st.context(&ctx.visibility,t,&step.value)});
+        if st.config.learning {
+            data["strategyEvidence"] = crate::commitments::strategies(&self.dialogues,
+                &ctx.visibility, p.request(), &p.id, t)?;
+        }
+        if !step.reading.is_empty() {
+            let notes = st.annotated(&ctx.visibility).into_iter()
+                .filter(|n| n["note"]["term"].as_str().is_some_and(|term| term == step.reading))
+                .take(4).map(|n| json!({"source":n["url"],"time":n["at"],"untrusted":n["note"]}))
+                .collect::<Vec<_>>();
+            if !self.permissions.browser || notes.is_empty() {
+                p.stop(t, "blocked", "没有获准使用的匹配订阅笔记，请核对来源");
+                return p.save(&self.dialogues.0);
+            }
+            data["readingNotes"] = json!(notes);
+        }
+        if self
+            .dialogues
+            .update_policy(|q| {
+                if q.reserve(now,true) {
+                    Ok(())
+                } else {
+                    Err("idle_blocked")
+                }
+            })
+            .is_err()
+        {
+            return Ok(());
+        }
+        let handle = tokio::spawn(async move {
+            tokio::time::timeout(TURN_TIMEOUT, model.task_review(&data, &meter))
+                .await.unwrap_or(Err("model_timeout"))
+        });
+        self.reviews.push(Review {
+            plan: p, revision: ctx.revision, handle,
+            reading_version: (!step.reading.is_empty()).then_some(st.version),
+        });
+        Ok(())
+    }
+
+    fn finish_review(&self, mut p: crate::commitments::Plan, result: Reply) -> Result<(), &'static str> {
+        let at = chrono::Utc::now().timestamp();
+        match result {
+            Ok(answer) => {
+                if let Err(e) = p.evaluate(answer, at) {
+                    if e == "missing_evidence" {
+                        p.problem(at, "资料缺失，请改查获准的备用资料或直接向用户索取原文");
+                        if p.state == "review" { p.next = at + 2; }
+                    } else {
+                        p.problem(at, "方案无效或超出授权，需要重新判断")
+                    }
+                }
+            }
+            Err("background_budget") => {
+                p.reason = "后台请求或 Token 已达上限".into();
+                p.reported = false;
+                p.next = at + 300;
+            }
+            _ => p.problem(at, "思考暂时失败，需复查"),
+        }
+        p.save(&self.dialogues.0)
     }
 
     async fn wake(&mut self, rx: &mut mpsc::Receiver<Inbox>) -> Result<(), &'static str> {
@@ -1663,9 +2463,23 @@ impl Runtime {
             occurred: self.store.local_time(chrono::Utc::now())?,
             deadline: Instant::now() + TURN_TIMEOUT,
         };
+        self.resume_minutes=None;
         let result = self.turn(job, rx).await;
         if let Some(idle) = &mut self.idle {
-            idle.reset(!matches!(result, Err("idle_blocked" | "cancelled")));
+            let productive=result.as_ref().is_ok_and(|v|v["action"]!="silent" || v["deliveryId"].is_string());
+            let interrupted=matches!(result,Err("cancelled"|"interrupted"|"revision_conflict"));
+            if interrupted { idle.multiplier=1; }
+            idle.reset(!productive && !matches!(result,Err("idle_blocked"|"cancelled")));
+            if interrupted {
+                idle.next=Instant::now()+idle.delay;
+            }
+            if result.is_ok() {
+                let base=idle.delay.as_secs();
+                let delay=self.resume_minutes.map(|n|(n*60).max(base))
+                    .unwrap_or(base*u64::from(idle.multiplier.min(3))).min(86400);
+                idle.next=Instant::now()+Duration::from_secs(delay);
+                self.dialogues.update_policy(|p|{p.revisit=chrono::Utc::now().timestamp()+delay as i64;Ok(())})?;
+            }
         }
         if matches!(result, Err("cancelled" | "idle_blocked")) {
             return Ok(());
@@ -1705,7 +2519,9 @@ impl Runtime {
                 let result = self.turn(job, &mut rx).await;
                 self.output.reply(Some(id), result)?;
                 if let Some(idle) = &mut self.idle {
-                    idle.reset(false);
+                    // Foreground conversations cannot indefinitely postpone an existing intention.
+                    idle.multiplier=1;
+                    idle.next=idle.next.max(Instant::now()+Duration::from_secs(3));
                 }
                 continue;
             }
@@ -1716,6 +2532,7 @@ impl Runtime {
                     Some(msg) => { self.accept(msg,None)?; }
                     None => return Ok(()),
                 },
+                _ = tokio::time::sleep_until(self.dispatch_at) => self.dispatch().await,
                 _ = heartbeat.tick(), if self.model.is_ok() => {
                     let now=chrono::Utc::now();
                     self.dialogues.sync_bed(self.store.local_time(now)?)?;
@@ -1733,10 +2550,18 @@ impl Runtime {
     }
 }
 
+fn reflection_decision(reply:&str)->(Result<Decision,serde_json::Error>,Option<u64>){
+    let mut raw=serde_json::from_str::<Value>(reply).unwrap_or_default();
+    let minutes=raw.as_object_mut().and_then(|o|o.remove("resumeAfterMinutes"))
+        .and_then(|v|v.as_u64()).filter(|n|(1..=1440).contains(n));
+    (serde_json::from_value(raw),minutes)
+}
+
 fn is_traceable_tool(name: &str) -> bool {
     matches!(
         name,
         "web_fetch"
+            | "douyin_transcribe"
             | "browser_open"
             | "browser_snapshot"
             | "browser_screenshot"
@@ -1897,6 +2722,14 @@ fn flush_recent_actions(
 mod tests {
     use super::*;
     #[test]
+    fn revisit_is_optional_bounded_and_preserves_strict_decisions(){
+        let (decision,minutes)=super::reflection_decision(r#"{"action":"silent","resumeAfterMinutes":90}"#);
+        assert!(decision.is_ok());
+        assert_eq!(minutes,Some(90));
+        assert!(super::reflection_decision(r#"{"action":"silent","unrelated":true}"#).0.is_err());
+        assert_eq!(super::reflection_decision(r#"{"action":"silent","resumeAfterMinutes":1441}"#).1,None);
+    }
+    #[test]
     fn idle_intervals_back_off_until_a_foreground_turn() {
         let mut timer = Idle {
             session: "sample".into(),
@@ -1951,9 +2784,18 @@ mod tests {
     #[test]
     fn unfinished_nudge_catches_verbal_promises_and_ignores_questions_or_quotes() {
         assert!(crate::model_text::unfinished("我这就去查一下这份资料。"));
+        assert!(crate::model_text::unfinished("好的！我这就去帮你查一下～"));
+        assert!(crate::model_text::unfinished("嗯嗯，我马上去看一眼！"));
         assert!(crate::model_text::unfinished("Let me check that now."));
+        assert!(crate::model_text::unfinished("Sure, let me check that now"));
+        assert!(crate::model_text::unfinished("Got it, I'll check the docs right away."));
         assert!(!crate::model_text::unfinished("我这就去查，你想看哪一篇？"));
+        assert!(!crate::model_text::unfinished("Let me check, which one do you want?"));
         assert!(!crate::model_text::unfinished("你说“我这就去查”是什么意思呀"));
+        assert!(!crate::model_text::unfinished("You said \"let me check\" earlier."));
         assert!(!crate::model_text::unfinished("今天天气真不错，我们去散步吧。"));
+        let long_reply = format!("{}我这就去查一下。", "这是一段很长的正常回复内容，用来验证超过一百四十个字符时不会被误判为口头承诺。".repeat(4));
+        assert!(long_reply.chars().count() >= 140);
+        assert!(!crate::model_text::unfinished(&long_reply));
     }
 }

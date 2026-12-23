@@ -581,6 +581,15 @@ pub fn stop_recording() -> Result<Vec<i16>, String> {
 /* ---------- Transcription Engines ---------- */
 
 fn run_transcription_api(wav_path: &Path, cfg: &AsrConfig) -> Result<String, String> {
+    run_transcription_api_media(wav_path, "audio/wav", 30, cfg)
+}
+
+fn run_transcription_api_media(
+    media_path: &Path,
+    mime: &str,
+    timeout_secs: u64,
+    cfg: &AsrConfig,
+) -> Result<String, String> {
     let endpoint = normalize_transcription_url(&cfg.url)?;
     let model = cfg.model.trim();
     if model.is_empty() {
@@ -598,10 +607,11 @@ fn run_transcription_api(wav_path: &Path, cfg: &AsrConfig) -> Result<String, Str
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
+    let timeout_str = timeout_secs.to_string();
     cmd.args([
         "-sS",
         "--max-time",
-        "30",
+        &timeout_str,
         "-w",
         "\n%{http_code}",
         "-X",
@@ -609,7 +619,7 @@ fn run_transcription_api(wav_path: &Path, cfg: &AsrConfig) -> Result<String, Str
         "-K",
         "-",
         "-F",
-        &format!("file=@{};type=audio/wav", wav_path.display()),
+        &format!("file=@{};type={mime}", media_path.display()),
         "-F",
         &format!("model={model}"),
         "-F",
@@ -793,6 +803,137 @@ pub fn transcribe_pcm(pcm: &[i16], cfg: &AsrConfig) -> Result<Value, String> {
         "durationMs": (pcm.len() as u64 * 1000) / (SAMPLE_RATE as u64),
         "elapsedMs": started.elapsed().as_millis() as u64,
     }))
+}
+
+/// Resolves the best non-browser ASR engine available from the user's current `AsrConfig`.
+pub fn resolve_file_engine(cfg: &AsrConfig) -> Result<&'static str, String> {
+    match cfg.engine.trim() {
+        "api" => Ok("api"),
+        "sherpa" => Ok("sherpa"),
+        "sapi" => Ok("sapi"),
+        _ => {
+            if !cfg.url.trim().is_empty() && !cfg.model.trim().is_empty() {
+                Ok("api")
+            } else if !cfg.sherpa_bin.trim().is_empty()
+                && Path::new(cfg.sherpa_bin.trim()).is_file()
+                && detect_sherpa_model(Path::new(cfg.sherpa_model_dir.trim())).is_ok()
+            {
+                Ok("sherpa")
+            } else {
+                #[cfg(target_os = "windows")]
+                {
+                    Ok("sapi")
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    Err("asr_not_configured".into())
+                }
+            }
+        }
+    }
+}
+
+/// Transcribes a downloaded media file (`.mp4`/`.m4a`/`.wav`) using the resolved ASR engine.
+/// If `wav_16k_path` is provided, local engines (`sherpa`/`sapi`) use it directly (chunked for `sherpa`).
+pub fn transcribe_media_file(
+    media_path: &Path,
+    wav_16k_path: Option<&Path>,
+    cfg: &AsrConfig,
+) -> Result<(String, &'static str), String> {
+    let engine = resolve_file_engine(cfg)?;
+    match engine {
+        "api" => {
+            let ext = media_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let mime = match ext.as_str() {
+                "mp4" | "m4a" => "audio/mp4",
+                "mp3" => "audio/mpeg",
+                "wav" => "audio/wav",
+                _ => "application/octet-stream",
+            };
+            match run_transcription_api_media(media_path, mime, 90, cfg) {
+                Ok(text) => Ok((text, "api")),
+                Err(err) => {
+                    if let Some(wav) = wav_16k_path {
+                        let text = run_transcription_api_media(wav, "audio/wav", 90, cfg)?;
+                        Ok((text, "api"))
+                    } else {
+                        Err(err)
+                    }
+                }
+            }
+        }
+        "sherpa" => {
+            let wav = wav_16k_path.ok_or_else(|| "wav_extraction_required".to_owned())?;
+            let text = transcribe_wav_chunked_sherpa(wav, cfg)?;
+            Ok((text, "sherpa"))
+        }
+        "sapi" => {
+            let wav = wav_16k_path.ok_or_else(|| "wav_extraction_required".to_owned())?;
+            let text = run_windows_sapi(wav, cfg)?;
+            Ok((text, "sapi"))
+        }
+        _ => Err("asr_not_configured".into()),
+    }
+}
+
+fn transcribe_wav_chunked_sherpa(wav_path: &Path, cfg: &AsrConfig) -> Result<String, String> {
+    let bytes = fs::read(wav_path).map_err(|_| "wav_read_failed".to_owned())?;
+    // If <= 30s of 16kHz 16-bit mono PCM (~960 KB), run directly in one pass.
+    if bytes.len() <= 44 + (SAMPLE_RATE as usize) * 2 * 30 {
+        return run_sherpa_offline(wav_path, cfg);
+    }
+    let pcm_bytes = extract_wav_data_slice(&bytes).unwrap_or(&bytes[44.min(bytes.len())..]);
+    let samples: Vec<i16> = pcm_bytes
+        .chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let chunk_samples = (SAMPLE_RATE as usize) * 25;
+    let mut parts = Vec::new();
+    for (idx, chunk) in samples.chunks(chunk_samples).take(24).enumerate() {
+        if chunk.len() < MIN_AUDIO_SAMPLES {
+            continue;
+        }
+        let chunk_wav = encode_wav_16k_mono(chunk);
+        let tmp = std::env::temp_dir().join(format!(
+            "aka-douyin-chunk-{}-{idx}.wav",
+            std::process::id()
+        ));
+        fs::write(&tmp, &chunk_wav).map_err(|_| "asr_temp_write_failed".to_owned())?;
+        let res = run_sherpa_offline(&tmp, cfg);
+        let _ = fs::remove_file(&tmp);
+        if let Ok(seg) = res {
+            let trimmed = seg.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_owned());
+            }
+        }
+    }
+    Ok(parts.join(" "))
+}
+
+fn extract_wav_data_slice(wav: &[u8]) -> Option<&[u8]> {
+    if wav.len() < 44 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12;
+    while pos + 8 <= wav.len() {
+        let id = &wav[pos..pos + 4];
+        let size = u32::from_le_bytes([wav[pos + 4], wav[pos + 5], wav[pos + 6], wav[pos + 7]]) as usize;
+        pos += 8;
+        if id == b"data" {
+            let end = pos.saturating_add(size).min(wav.len());
+            return Some(&wav[pos..end]);
+        }
+        pos = pos.saturating_add(size);
+        if size % 2 == 1 {
+            pos = pos.saturating_add(1);
+        }
+    }
+    None
 }
 
 /// Diagnoses whether the currently selected ASR engine is ready to use without sending user speech.

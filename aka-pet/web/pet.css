@@ -244,6 +244,9 @@ button:disabled { opacity: 0.46; cursor: wait; }
   animation-delay: 0.44s;
 }
 #think-cloud .tc-label {
+  max-width: min(64vw, 240px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   position: absolute;
   left: 20px;
   bottom: 44px;
@@ -256,6 +259,19 @@ button:disabled { opacity: 0.46; cursor: wait; }
   font: 600 11.5px/1.25 var(--font);
   white-space: nowrap;
   animation: thinkFloat 1.8s ease-in-out infinite;
+}
+#think-cloud .tc-label.work-stage {
+  left: -6px;
+  translate: -50% 0;
+  width: max-content;
+  max-width: min(80vw, 260px);
+  border-radius: 12px;
+  white-space: pre-line;
+  padding: 7px 12px;
+  line-height: 1.5;
+  text-align: center;
+  overflow-wrap: anywhere;
+  animation: none;
 }
 #think-cloud .tc-label[hidden] { display: none; }
 @keyframes thinkFloat {

@@ -4,7 +4,9 @@ mod asr;
 mod browser;
 mod capture;
 mod cua;
+mod controls;
 mod desktop;
+mod douyin;
 mod figures;
 #[path = "../../aka-core/hosts/rust.rs"]
 mod host;
@@ -350,12 +352,28 @@ fn save_window_pos(app: &AppHandle) {
     }
 }
 
+fn record_offline(app: &AppHandle) {
+    let current = app.state::<AppState>().core.lock().unwrap().clone();
+    if let Some(client) = current {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok(mut core) = client.lock() {
+                let _ = core.call(json!({"op":"daily","session":"desktop","action":{"op":"offline"}}));
+            }
+            let _ = done.send(());
+        });
+        let _ = wait.recv_timeout(std::time::Duration::from_millis(900));
+    }
+}
+
 fn shutdown_app(app: &AppHandle) {
+    record_offline(app);
     save_window_pos(app);
     app.exit(0);
 }
 
 fn restart_app(app: &AppHandle) {
+    record_offline(app);
     save_window_pos(app);
     #[cfg(windows)]
     {
@@ -485,18 +503,30 @@ async fn sync_pet_state(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     sleeping: bool,
+    explicit_wake: bool,
+    profile: String,
 ) -> Result<(), String> {
-    state.info.lock().unwrap().sleeping = sleeping;
-    let _ = app.emit("pet-state", json!({"sleeping": sleeping}));
     let client = state.core.lock().unwrap().clone();
+    if state.info.lock().unwrap().profile != profile {
+        return Err("profile_changed".into());
+    }
     if let Some(client) = client {
+        let current = client.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let mut core = client.lock().map_err(|_| "core_busy".to_owned())?;
-            core.call(json!({"op":"autonomy","session":"desktop","sleeping":sleeping}))
+            core.call(json!({"op":"autonomy","session":"desktop","sleeping":sleeping,
+                "preserveBedtime": !sleeping && !explicit_wake}))
         })
         .await
         .map_err(|_| "worker".to_owned())??;
+        if !state.core.lock().unwrap().as_ref().is_some_and(|v| Arc::ptr_eq(v, &current)) {
+            return Err("profile_changed".into());
+        }
     }
+    let mut info = state.info.lock().unwrap();
+    if info.profile != profile { return Err("profile_changed".into()); }
+    info.sleeping = sleeping;
+    let _ = app.emit("pet-state", json!({"sleeping": sleeping}));
     Ok(())
 }
 
@@ -879,12 +909,81 @@ async fn update_plan(
     .map_err(|_| "worker".to_owned())?
 }
 
+fn task_document(task: &Value, csv: bool) -> Result<String, String> {
+    let text = task["result"].as_str().filter(|s| !s.trim().is_empty()).ok_or("empty_result")?;
+    let steps = task["steps"].as_array().ok_or("invalid_steps")?;
+    let i = steps.iter().rposition(|s| matches!(s["kind"].as_str(), Some("lookup" | "history" | "think")))
+        .ok_or("missing_work")?;
+    if task["state"] != "done" || task["incomplete"] == true || steps[i]["kind"] != "think"
+        || !task["log"].as_array().is_some_and(|log| log.iter().any(|e|
+            e["status"] == "verified" && e["step"] == i + 1 && e["detail"] == text.chars().take(700).collect::<String>()))
+    {
+        return Err("unverified_result".into());
+    }
+    if !csv { return Ok(text.to_owned()); }
+    let rows: Vec<Vec<Value>> = serde_json::from_str(text).map_err(|_| "invalid_table")?;
+    let width = rows.first().map_or(0, Vec::len);
+    if width == 0 || rows.iter().any(|row| row.len() != width) { return Err("invalid_table".into()); }
+    let mut output = String::from("\u{feff}");
+    for row in rows {
+        let mut fields = Vec::new();
+        for cell in row {
+            let field = match cell {
+                Value::String(s) => {
+                    if s.trim_start_matches(|c:char| c.is_whitespace() || c.is_control() || c == '\u{feff}')
+                        .starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠']) {
+                        format!("'{s}")
+                    } else { s }
+                }
+                Value::Number(_) | Value::Bool(_) => cell.to_string(),
+                Value::Null => String::new(),
+                _ => return Err("invalid_table".into()),
+            };
+            fields.push(format!("\"{}\"", field.replace('"', "\"\"")));
+        }
+        output.push_str(&fields.join(","));
+        output.push_str("\r\n");
+    }
+    Ok(output)
+}
+
+fn save_task_document(dir: &std::path::Path, text: &str, csv: bool) -> Result<Value, String> {
+    use std::io::{Read, Seek, Write};
+    let ext = if csv { "csv" } else { "txt" };
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "clock_error")?.as_nanos();
+    let path = dir.join(format!("task-{stamp}.{ext}"));
+    let mut file = std::fs::OpenOptions::new().create_new(true).write(true).read(true).open(&path)
+        .map_err(|_| "create_failed")?;
+    let mut check = String::new();
+    file.write_all(text.as_bytes()).and_then(|_| file.sync_all()).and_then(|_| file.rewind())
+        .and_then(|_| file.read_to_string(&mut check)).map_err(|_| "verify_failed")?;
+    if check != text { return Err("verify_failed".into()); }
+    Ok(json!({"path":path}))
+}
+
+#[test]
+fn task_export_verifies_content_and_escapes_spreadsheet_formulas() {
+    let text = r#"[["名称","值"],["甲,乙"," =1+1"]]"#;
+    let mut task = json!({"result":text,"steps":[{"kind":"think"}],"state":"ready",
+        "log":[{"status":"verified","step":1,"detail":text}]});
+    assert!(task_document(&task, false).is_err());
+    task["state"] = json!("done");
+    assert_eq!(task_document(&task, false).unwrap(), text);
+    let csv = task_document(&task, true).unwrap();
+    assert!(csv.contains("\"甲,乙\",\"' =1+1\""));
+    let saved = save_task_document(&std::env::temp_dir(), &csv, true).unwrap();
+    let path = saved["path"].as_str().unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), csv);
+    std::fs::remove_file(path).unwrap();
+}
+
 #[tauri::command]
 async fn life_settings(app: AppHandle,state: tauri::State<'_, AppState>, action: String, value: Option<String>) -> Result<Value, String> {
     let command = match action.as_str() {
         "daily" => {
             let mut action:Value=serde_json::from_str(value.as_deref().unwrap_or("{}")).map_err(|_|"invalid_query")?;
-            if action["op"]=="tick"{action["idle"]=json!(desktop::user_idle_seconds()>=60);}
+            if matches!(action["op"].as_str(),Some("tick"|"pulse")){action["idle"]=json!(desktop::user_idle_seconds()>=60);}
             json!({"op":"daily","session":"desktop","action":action})
         }
         "unfinished" => json!({"op":"unfinished","session":"desktop","dismiss":value}),
@@ -901,14 +1000,31 @@ async fn life_settings(app: AppHandle,state: tauri::State<'_, AppState>, action:
         "restore" => json!({"op":"restore_snapshot","name":value}),
         _ => return Err("unknown_action".into()),
     };
-    let client = state.core.lock().unwrap().clone().ok_or_else(||"offline".to_owned())?;
+    let client = {
+        let active=state.core.lock().unwrap();
+        if let Some(expected)=command["action"]["profile"].as_str() {
+            if expected!=state.info.lock().unwrap().profile {return Err("profile_changed".into())}
+        }
+        active.clone().ok_or_else(||"offline".to_owned())?
+    };
     let current=client.clone();
+    let export = if command["action"]["op"] == "tasks" {
+        command["action"]["export"].as_str().map(|id| (id.to_owned(), command["action"]["csv"] == true))
+    } else { None };
     let sync=action=="daily" && matches!(command["action"]["op"].as_str(),Some("schedule"|"decline"|"tick"|"bedtime"));
     let reply=tauri::async_runtime::spawn_blocking(move || {
         let mut core = client.lock().map_err(|_|"core_busy".to_owned())?;
         core.call(command)
     }).await.map_err(|_|"worker".to_owned())??;
     if !state.core.lock().unwrap().as_ref().is_some_and(|v|Arc::ptr_eq(v,&current)){return Err("profile_changed".into())}
+    if let Some((id, csv)) = export {
+        let active = state.core.lock().unwrap();
+        if !active.as_ref().is_some_and(|v| Arc::ptr_eq(v, &current)) { return Err("profile_changed".into()); }
+        let task = reply["tasks"].as_array().and_then(|list| list.iter().find(|p| p["id"] == id))
+            .ok_or("unknown_task")?;
+        let text = task_document(task, csv)?;
+        return save_task_document(&app.path().document_dir().map_err(|_| "documents_unavailable")?, &text, csv);
+    }
     if sync {
         if let Some(sleeping)=reply["sleeping"].as_bool(){
             let mut info=state.info.lock().unwrap();
@@ -1469,14 +1585,14 @@ fn answer_pet_ask(
 #[tauri::command]
 async fn poll_alarms(
     state: tauri::State<'_, AppState>,
+    profile:String,
     ack: Option<String>,
 ) -> Result<Value, String> {
-    let client = state
-        .core
-        .lock()
-        .unwrap()
-        .clone()
-        .ok_or_else(|| "offline".to_owned())?;
+    let client={
+        let current=state.core.lock().unwrap();
+        if state.info.lock().unwrap().profile!=profile {return Err("profile_changed".into())}
+        current.clone().ok_or_else(|| "offline".to_owned())?
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let mut core = client.lock().map_err(|_| "core_busy".to_owned())?;
         let cmd = match ack {
@@ -1510,6 +1626,41 @@ async fn record_walk(state: tauri::State<'_, AppState>, started: i64, ended: i64
         let mut core = client.lock().map_err(|_| "core_busy".to_owned())?;
         core.call(json!({"op":"walk","session":"desktop","started":started,"ended":ended,"running":running}))
     }).await.map_err(|_| "join_error".to_owned())?
+}
+
+#[tauri::command]
+async fn nudge_affect(
+    state: tauri::State<'_, AppState>,
+    valence: Option<f32>,
+    arousal: Option<f32>,
+    mood_label: Option<String>,
+    cause: Option<String>,
+) -> Result<Value, String> {
+    let client = state
+        .core
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "offline".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut core = client.lock().map_err(|_| "core_busy".to_owned())?;
+        let mut cmd = json!({ "op": "frontier", "action": "update_affect" });
+        if let Some(v) = valence {
+            cmd["valence"] = json!(v);
+        }
+        if let Some(a) = arousal {
+            cmd["arousal"] = json!(a);
+        }
+        if let Some(m) = mood_label {
+            cmd["moodLabel"] = json!(m);
+        }
+        if let Some(c) = cause {
+            cmd["cause"] = json!(c);
+        }
+        core.call(cmd)
+    })
+    .await
+    .map_err(|_| "join_error".to_owned())?
 }
 
 #[tauri::command]
@@ -1661,6 +1812,28 @@ fn asr_start_recording() -> Result<(), String> {
     asr::start_recording()
 }
 
+pub(crate) fn current_asr_config(app: &AppHandle) -> asr::AsrConfig {
+    let state = app.state::<AppState>();
+    let s = state.settings.lock().unwrap();
+    let key = state.runtime_asr_key.lock().unwrap().clone();
+    let effective_key = if !key.is_empty() {
+        key
+    } else if !s.asr_url.is_empty() && s.asr_url == s.model_url {
+        state.runtime_key.lock().unwrap().clone()
+    } else {
+        String::new()
+    };
+    asr::AsrConfig {
+        engine: s.asr_engine.clone(),
+        language: s.asr_language.clone(),
+        url: s.asr_url.clone(),
+        model: s.asr_model.clone(),
+        api_key: effective_key,
+        sherpa_bin: s.asr_sherpa_bin.clone(),
+        sherpa_model_dir: s.asr_sherpa_model_dir.clone(),
+    }
+}
+
 #[tauri::command]
 async fn asr_stop_and_transcribe(state: tauri::State<'_, AppState>) -> Result<Value, String> {
     let cfg = {
@@ -1761,6 +1934,7 @@ fn main() {
             record_walk,
             get_routine,
             get_frontier_state,
+            nudge_affect,
             consolidate_frontier,
             forget_frontier_item,
             set_browser_visible,

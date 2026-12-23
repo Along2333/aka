@@ -5,6 +5,11 @@ export const reactions = Object.freeze({
 const duration = { curious: 1.6, blush: 1.8, wave: 1.8, twirl: 1.45, hop: .75, joy: 2.4, sad: 2.8, calm: 2.2 };
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
 
+const moods = { 平静:'calm', 开心:'joy', 好奇:'curious', 难过:'sad', 害羞:'blush', 挥手:'wave' };
+const moodNames = ['joy','curious','calm','sad','blush','wave', ...Object.keys(moods)].join('|');
+const moodCue = new RegExp(String.raw`^\[(${moodNames})\]\s*`, 'i');
+const trailingCues = new RegExp(String.raw`(?:\s*\[(?:${moodNames}|act:[^\]]{1,32}|(?:move|run):(?:left|center|right|x=\d{1,5}))\])+\s*$`, 'i');
+
 export function presentation(text, previousMood = 'calm') {
   let rest = text;
   let mood = previousMood;
@@ -12,9 +17,9 @@ export function presentation(text, previousMood = 'calm') {
   let move;
   // Parse leading [mood], [act:...], [move:...] in any order
   for (let i = 0; i < 4; i++) {
-    const marker = /^\[(joy|curious|calm|sad|blush|wave)\]\s*/i.exec(rest);
+    const marker = moodCue.exec(rest);
     if (marker) {
-      mood = marker[1].toLowerCase();
+      mood = moods[marker[1]] ?? marker[1].toLowerCase();
       rest = rest.slice(marker[0].length);
       continue;
     }
@@ -36,7 +41,7 @@ export function presentation(text, previousMood = 'calm') {
     break;
   }
   // Replies can put a cue sequence after the sentence.
-  const tail = /(?:\s*\[(?:joy|curious|calm|sad|blush|wave|act:[^\]]{1,32}|(?:move|run):(?:left|center|right|x=\d{1,5}))\])+\s*$/i.exec(rest);
+  const tail = trailingCues.exec(rest);
   if (tail && tail.index > 0) {
     const suffix = presentation(tail[0].trim(), mood);
     mood = suffix.mood;

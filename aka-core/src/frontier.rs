@@ -134,6 +134,8 @@ pub struct AffectState {
     pub energy: f32,
     pub mood_label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_focus: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_online_at: Option<String>,
@@ -147,6 +149,7 @@ impl Default for AffectState {
             arousal: 0.32,
             energy: 0.72,
             mood_label: "平静温和".into(),
+            cause: None,
             current_focus: None,
             last_online_at: None,
             updated_at: String::new(),
@@ -173,9 +176,11 @@ impl AffectState {
 
         if let Some(h) = elapsed_hours {
             if h > 0.05 {
-                let factor = (-h / 6.0).exp();
-                self.valence = 0.20 + (self.valence - 0.20) * factor;
-                self.arousal = 0.30 + (self.arousal - 0.30) * factor;
+                let valence_tau = if self.valence < 0.0 { 3.5 } else { 5.0 };
+                let v_factor = (-h / valence_tau).exp();
+                let a_factor = (-h / 4.5).exp();
+                self.valence = 0.20 + (self.valence - 0.20) * v_factor;
+                self.arousal = 0.30 + (self.arousal - 0.30) * a_factor;
                 // Circadian target energy
                 let hour = now.format("%H").to_string().parse::<u32>().unwrap_or(12);
                 let circadian_energy = match hour {
@@ -187,6 +192,15 @@ impl AffectState {
                 };
                 self.energy = circadian_energy + (self.energy - circadian_energy) * (-h / 4.0).exp();
                 self.clamp();
+                if h > 1.5
+                    && (self.valence - 0.20).abs() < 0.08
+                    && (self.arousal - 0.30).abs() < 0.08
+                {
+                    self.cause = None;
+                    if self.mood_label != "平静温和" {
+                        self.mood_label = "平静温和".into();
+                    }
+                }
             }
         }
 
@@ -653,6 +667,7 @@ impl FrontierState {
         energy: Option<f32>,
         mood_label: Option<String>,
         current_focus: Option<String>,
+        cause: Option<String>,
         now: DateTime<FixedOffset>,
     ) {
         if let Some(v) = valence {
@@ -666,7 +681,15 @@ impl FrontierState {
         }
         self.affect.clamp();
         if let Some(m) = mood_label.filter(|s| !s.trim().is_empty()) {
-            self.affect.mood_label = m.trim().to_owned();
+            self.affect.mood_label = m.trim().chars().take(32).collect();
+        }
+        if let Some(c) = cause {
+            let trimmed = c.trim();
+            self.affect.cause = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.chars().take(80).collect())
+            };
         }
         if let Some(f) = current_focus {
             let trimmed = f.trim();
@@ -834,6 +857,9 @@ impl FrontierState {
             }
             if !motivation.trim().is_empty() {
                 proj.motivation = motivation.trim().to_owned();
+            }
+            if status=="done" && proj.steps.iter().any(|s|s.status!="done"){
+                return Err("unfinished_steps");
             }
             proj.status = status.to_owned();
             if let Some(note) = progress_note.filter(|s| !s.trim().is_empty()) {
@@ -1297,7 +1323,8 @@ mod tests {
         let t0 = offset.with_ymd_and_hms(2026, 12, 10, 22, 0, 0).unwrap();
         let t3 = offset.with_ymd_and_hms(2026, 12, 13, 10, 0, 0).unwrap();
         let mut st = FrontierState::default();
-        st.update_affect(Some(0.95), Some(0.90), Some(0.25), Some("兴奋".into()), None, t0);
+        st.update_affect(Some(0.95), Some(0.90), Some(0.25), Some("兴奋".into()), None, Some("刚打赢一局".into()), t0);
+        assert_eq!(st.affect.cause.as_deref(), Some("刚打赢一局"));
         let offline_secs = st.affect.decay_to(t3).unwrap();
         assert_eq!(offline_secs, 60 * 3600);
         assert!(st.affect.valence < 0.35);

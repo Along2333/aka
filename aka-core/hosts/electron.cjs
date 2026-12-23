@@ -61,8 +61,8 @@ function openCore(executable, directory, model, onActivity) {
     const line = JSON.stringify({ v: 1, id: number, command }) + '\n';
     if (Buffer.byteLength(line) > 8 * 1024 * 1024) throw new Error('line_too_long');
     return new Promise((resolve, reject) => {
-      const generation = ['chat', 'desktop', 'think'].includes(command.op);
-      const timer = setTimeout(() => stop('core_timeout'), generation ? 75000 : 15000);
+      const generation = ['chat', 'desktop', 'think', 'interject'].includes(command.op);
+      const timer = setTimeout(() => stop('core_timeout'), generation ? 195000 : 15000);
       const cancel = () => call({ op: 'cancel', target: number }).catch(() => {});
       if (generation) signal?.addEventListener('abort', cancel, { once: true });
       function cleanup() {

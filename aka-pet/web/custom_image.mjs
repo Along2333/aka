@@ -46,7 +46,10 @@ export function mountCustomImage(dataUrl) {
     let dragVy = 0;
     const dragTilt = { x: 0, v: 0 };
 
+    let observed='unknown';
     return {
+      supportsPose(name){return name==='stand'||name==='sleep';},
+      get observedPose(){return observed;},
       perform(name, sleep) {
         if (name === 'sleep' || name === '睡觉') {
           sleep(true);
@@ -67,6 +70,7 @@ export function mountCustomImage(dataUrl) {
         dragVy = Number.isFinite(vy) ? vy : 0;
       },
       draw(pose) {
+        observed=pose.held||locoGait?'busy':pose.asleep?'sleep':'stand';
         const t = pose.time ?? 0;
         const dt = clamp(lastTime ? t - lastTime : 1 / 60, 0.001, 0.06);
         lastTime = t;

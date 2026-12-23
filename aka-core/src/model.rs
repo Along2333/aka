@@ -175,24 +175,33 @@ impl Model {
     pub async fn review_share(&self,text:&str,evidence:&Value,now:&str,meter:Option<&Meter>,rules:Option<&[Value]>)->bool{
         let mut input=json!({"proposal":text,"source":evidence,"localTime":now});
         if let Some(constraints)=rules{input["explicitPreferences"]=json!(constraints)}
-        let mut payload=json!({"model":self.name,"stream":false,"messages":[
-            {"role":"system","content":model_text::REVIEW_SHARE},
-            {"role":"user","content":input.to_string()}
-        ]});
-        let charge=if let Some(m)=meter{let Ok(cost)=m.reserve(&mut payload,256)else{return false};Some((m,cost))}else{None};
-        let mut request=self.client.post(self.url.clone()).json(&payload);
-        if let Some(key)=&self.key {request=request.bearer_auth(key);}
-        let Ok(response)=request.send().await else{return false};
-        if !response.status().is_success(){return false}
-        let Ok(body)=response.json::<Value>().await else{return false};
-        if let Some((m,cost))=charge{m.settle(cost,&body);}
-        let choice=&body["choices"][0];
-        if choice["finish_reason"]!="stop" || choice["message"]["tool_calls"].as_array().is_some_and(|v|!v.is_empty()){return false}
-        let Some(content)=choice["message"]["content"].as_str() else{return false};
-        let Ok(review)=serde_json::from_str::<Value>(content) else{return false};
+        let Some(review)=self.review(model_text::REVIEW_SHARE,input,meter).await else{return false};
         if rules.is_some(){return !evidence.is_null() && review==json!({"verdict":"supported","sourceKey":evidence["key"],"worthwhile":true})}
         if evidence.is_null(){review==json!({"verdict":"social"})}
         else{review==json!({"verdict":"supported","sourceKey":evidence["key"]})}
+    }
+    pub async fn review_diary(&self,input:Value,meter:Option<&Meter>)->bool {
+        self.review(model_text::REVIEW_DIARY,input,meter).await==Some(json!({"verdict":"grounded"}))
+    }
+    pub async fn review_work(&self,input:Value,meter:Option<&Meter>)->bool {
+        self.review(model_text::REVIEW_WORK,input,meter).await==Some(json!({"verdict":"fulfilled"}))
+    }
+    async fn review(&self,instruction:&str,input:Value,meter:Option<&Meter>)->Option<Value>{
+        let mut payload=json!({"model":self.name,"stream":false,"messages":[
+            {"role":"system","content":instruction},
+            {"role":"user","content":input.to_string()}
+        ]});
+        let charge=if let Some(m)=meter{let Ok(cost)=m.reserve(&mut payload,256)else{return None};Some((m,cost))}else{None};
+        let mut request=self.client.post(self.url.clone()).json(&payload);
+        if let Some(key)=&self.key {request=request.bearer_auth(key);}
+        let Ok(response)=request.send().await else{return None};
+        if !response.status().is_success(){return None}
+        let Ok(body)=response.json::<Value>().await else{return None};
+        if let Some((m,cost))=charge{m.settle(cost,&body);}
+        let choice=&body["choices"][0];
+        if choice["finish_reason"]!="stop" || choice["message"]["tool_calls"].as_array().is_some_and(|v|!v.is_empty()){return None}
+        let Some(content)=choice["message"]["content"].as_str() else{return None};
+        serde_json::from_str(content).ok()
     }
 
     pub async fn analyze_images(
@@ -243,6 +252,37 @@ impl Model {
         Ok(sanitize_reply(content))
     }
 
+    pub async fn task_review(&self, data: &Value, meter: &Meter) -> crate::Reply {
+        let mut payload = json!({"model":self.name,"stream":false,"messages":[
+            {"role":"system","content":format!("{}\n{}",self.prompt,model_text::REVIEW_TASK)},
+            {"role":"user","content":data.to_string()}]});
+        let cost = meter.reserve(&mut payload, 1200)?;
+        let mut request = self.client.post(self.url.clone()).json(&payload);
+        if let Some(key) = &self.key {
+            request = request.bearer_auth(key);
+        }
+        let body = request
+            .send()
+            .await
+            .map_err(transport)?
+            .error_for_status()
+            .map_err(transport)?
+            .json::<Value>()
+            .await
+            .map_err(transport)?;
+        meter.settle(cost, &body);
+        let choice = &body["choices"][0];
+        if choice["finish_reason"] != "stop"
+            || choice["message"]["tool_calls"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        {
+            return Err(INVALID);
+        }
+        serde_json::from_str(choice["message"]["content"].as_str().ok_or(INVALID)?)
+            .map_err(|_| INVALID)
+    }
+
     pub async fn study(&self,article:&Value,meter:&Meter)->crate::Reply{
         let mut payload=json!({"model":self.name,"stream":false,"messages":[
             {"role":"system","content":model_text::STUDY},
@@ -277,52 +317,18 @@ impl Model {
         emit: impl FnMut(&str) -> Result<(), &'static str>,
     ) -> Result<ModelTurn, &'static str> {
         let has_tools = tools.is_some_and(|t| !t.is_empty());
-        let build_system_prompt = |use_tools: bool| -> String {
-            let mut prompt = self.prompt.clone();
-            prompt.push_str("\n<execution_policy>");
-            if use_tools {
-                prompt.push_str(model_text::AGENT);
-            } else if !extra_messages.is_empty() && !matches!(source, Source::Reflection) {
-                prompt.push_str("\nTool step limit reached for this turn. Reply directly to the user using only the results already obtained.");
-            }
-            prompt.push_str("\n</execution_policy>");
-            prompt.push_str(model_text::SAFETY_INVARIANTS);
-            if let Some(data) = &context.data {
-                if let Some(board) = data["frontier"]["projects"]
-                    .as_array()
-                    .and_then(|arr| format_task_board(arr))
-                {
-                    prompt.push_str(&format!("\n<active_task_board>\n{board}\n</active_task_board>"));
-                }
-                prompt.push('\n');
-                prompt.push_str(model_text::CONTEXT);
-                prompt.push_str(model_text::COMPANION);
-                if data.get("interruptedTurns").is_some() {
-                    prompt.push_str(model_text::INTERRUPT);
-                }
-                if matches!(source, Source::User) && data.get("selectedHistory").is_none() {
-                    prompt.push_str(model_text::TOPICS);
-                }
-                if !use_tools && matches!(source, Source::User) {
-                    prompt.push_str(model_text::LOOKUP);
-                }
-                prompt.push_str("\n<memory_context>\n");
-                prompt.push_str(&data.to_string());
-                prompt.push_str("\n</memory_context>");
-            }
-            if !use_tools
-                && !matches!(source, Source::Reflection)
-                && context
-                    .data
-                    .as_ref()
-                    .is_none_or(|v| v.get("selectedHistory").is_none())
-            {
-                prompt.push_str(model_text::JOURNAL);
-            }
-            prompt
+        // Keep desktop signals out of the user's words on the tool-enabled host.
+        let sensor = if has_tools && matches!(source, Source::User)
+            && context.data.as_ref().is_some_and(|d| d["commitments"].is_object()) {
+            crate::notes::split_input(text).0
+        } else {
+            None
+        };
+        let sys_prompt = |use_tools: bool| -> String {
+            build_system_prompt(&self.prompt, context, source, extra_messages, use_tools, sensor)
         };
 
-        let mut messages = vec![json!({"role":"system","content":build_system_prompt(has_tools)})];
+        let mut messages = vec![json!({"role":"system","content":sys_prompt(has_tools)})];
         for turn in &history.turns {
             if turn
                 .references
@@ -344,7 +350,7 @@ impl Model {
         }
         let merged_user_text = if matches!(source, Source::User) {
             let (observation, user) = crate::notes::split_input(text);
-            if let Some(line) = observation {
+            if let Some(line) = observation.filter(|_| sensor.is_none()) {
                 format!("<desktop_observation>{line}</desktop_observation>\n{user}")
             } else {
                 user.to_owned()
@@ -363,7 +369,12 @@ impl Model {
                 .data
                 .as_ref()
                 .is_some_and(|d| d["backgroundPolicy"]["sharing"] == true);
-            messages.push(json!({"role": "user", "content": reflection_prompt(sharing)}));
+            let trigger = if sharing {
+                "Begin your background reflection now."
+            } else {
+                "Begin your private focus session now."
+            };
+            messages.push(json!({"role":"user","content":trigger}));
         } else {
             messages.push(input(source, &merged_user_text));
         }
@@ -395,7 +406,7 @@ impl Model {
                 o.insert("stream".into(), json!(stream));
                 if let Some(msgs) = o.get_mut("messages").and_then(Value::as_array_mut) {
                     if let Some(first) = msgs.first_mut() {
-                        first["content"] = json!(build_system_prompt(false));
+                        first["content"] = json!(sys_prompt(false));
                     }
                 }
             });
@@ -521,12 +532,16 @@ impl Model {
                 return Err(INVALID);
             }
             let mut calls = Vec::with_capacity(raw_calls.len());
+            let mut ids = std::collections::HashSet::new();
             for (idx, tc) in raw_calls.iter().enumerate() {
-                let id = tc["id"]
+                let mut id = tc["id"]
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("call_{idx}"));
+                while !ids.insert(id.clone()) {
+                    id = format!("call_{idx}_{}",id);
+                }
                 let name = tc["function"]["name"]
                     .as_str()
                     .ok_or(INVALID)?
@@ -534,9 +549,10 @@ impl Model {
                 let raw_args = &tc["function"]["arguments"];
                 let arguments = match raw_args {
                     Value::String(s) if s.trim().is_empty() => json!({}),
-                    Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+                    Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
                     Value::Object(_) => raw_args.clone(),
-                    _ => json!({}),
+                    Value::Null => json!({}),
+                    _ => Value::Null,
                 };
                 calls.push(ToolCall {
                     id,
@@ -547,6 +563,16 @@ impl Model {
             // Preserve the full assistant message (including `reasoning_content` for DeepSeek
             // thinking/reasoner models) so multi-step tool loops stay protocol-compliant.
             let mut assistant_message = message.clone();
+            for (idx,call) in calls.iter().enumerate() {
+                let wire=&mut assistant_message["tool_calls"][idx];
+                wire["id"]=json!(call.id);
+                wire["type"]=json!("function");
+                if !call.arguments.is_object() {
+                    wire["function"]["arguments"]=json!("{}");
+                } else if !wire["function"]["arguments"].is_string() || wire["function"]["arguments"].as_str().is_some_and(|v|v.trim().is_empty()) {
+                    wire["function"]["arguments"]=json!(call.arguments.to_string());
+                }
+            }
             if let Some(obj) = assistant_message.as_object_mut() {
                 if obj.get("content").is_none_or(Value::is_null) {
                     obj.insert("content".into(), json!(""));
@@ -794,10 +820,179 @@ fn check(reply: String) -> Result<String, &'static str> {
     Ok(reply)
 }
 
-pub(crate) fn reflection_prompt(sharing: bool) -> String {
+pub(crate) fn build_system_prompt(
+    base_prompt: &str,
+    context: &crate::mind::Context,
+    source: Source,
+    extra_messages: &[Value],
+    use_tools: bool,
+    sensor: Option<&str>,
+) -> String {
+    let mut prompt = base_prompt.to_owned();
+    prompt.push_str("\n<execution_policy>");
+    if use_tools {
+        prompt.push_str(model_text::AGENT);
+    } else if !extra_messages.is_empty() && !matches!(source, Source::Reflection) {
+        prompt.push_str("\nTool step limit reached for this turn. Reply directly to the user using only the results already obtained.");
+    }
+    if context.data.is_some() {
+        prompt.push_str(model_text::EVIDENCE);
+    }
+    prompt.push_str("\n</execution_policy>");
+    prompt.push_str(model_text::SAFETY_INVARIANTS);
+    let sharing = context
+        .data
+        .as_ref()
+        .is_some_and(|d| d["backgroundPolicy"]["sharing"] == true);
+    let personal_available = context
+        .data
+        .as_ref()
+        .is_some_and(|d| d["personalDecisionAvailable"] == true);
+    if matches!(source, Source::Reflection) {
+        prompt.push('\n');
+        prompt.push_str(&reflection_prompt(sharing, personal_available));
+        if sharing {
+            prompt.push_str(model_text::SOCIAL_VOICE);
+        }
+    }
+    if let Some(data) = &context.data {
+        if let Some(board) = data["frontier"]["projects"]
+            .as_array()
+            .and_then(|arr| format_task_board(arr))
+        {
+            prompt.push_str(&format!("\n<active_task_board>\n{board}\n</active_task_board>"));
+        }
+        let gap_secs = data["runtimeObservations"]["secondsSinceLastDirectReply"].as_i64();
+        if let Some(mood_block) = format_affect_state(&data["frontier"]["affect"], gap_secs) {
+            prompt.push_str(&format!("\n<current_mood>\n{mood_block}\n</current_mood>"));
+        }
+        prompt.push('\n');
+        if matches!(source, Source::Reflection) && !sharing {
+            prompt.push_str(model_text::FOCUS_CONTEXT);
+        } else {
+            prompt.push_str(model_text::CONTEXT);
+            prompt.push_str(model_text::COMPANION);
+        }
+        if data.get("interruptedTurns").is_some() {
+            prompt.push_str(model_text::INTERRUPT);
+        }
+        if matches!(source, Source::User) && data.get("selectedHistory").is_none() {
+            prompt.push_str(model_text::TOPICS);
+        }
+        if !use_tools && matches!(source, Source::User) {
+            prompt.push_str(model_text::LOOKUP);
+        }
+        prompt.push_str("\n<memory_context>\n");
+        if let Some(observation) = sensor {
+            let mut snapshot = data.clone();
+            snapshot["desktopTelemetry"] = json!(observation);
+            prompt.push_str(&snapshot.to_string());
+        } else {
+            prompt.push_str(&data.to_string());
+        }
+        prompt.push_str("\n</memory_context>");
+    }
+    if !use_tools
+        && !matches!(source, Source::Reflection)
+        && context
+            .data
+            .as_ref()
+            .is_none_or(|v| v.get("selectedHistory").is_none())
+    {
+        prompt.push_str(model_text::JOURNAL);
+    }
+    if matches!(source, Source::User) && context.data.as_ref().is_some_and(|d| d["commitments"].is_object()) {
+        let fresh = use_tools && extra_messages.is_empty() && context.data.as_ref()
+            .is_some_and(|d| d["commitments"]["tasks"].as_array().is_some_and(Vec::is_empty));
+        if fresh {
+            prompt.push_str(model_text::TASK_START);
+        } else {
+            prompt.push_str(model_text::TASKS);
+            prompt.push_str(model_text::PERSONAL);
+        }
+    } else if matches!(source, Source::Reflection) && context.data.as_ref().is_some_and(|d| d["commitments"]["desktop"]["observedAt"].is_number()) {
+        prompt.push_str(model_text::PERSONAL);
+    }
+    if matches!(source, Source::User) {
+        prompt.push_str(model_text::DIRECT_REPLY);
+        if context.data.as_ref().is_some_and(|d| d["conversationSignals"].is_object()) {
+            prompt.push_str(model_text::CONVERSATION);
+            prompt.push_str(&crate::conversation::perspective());
+            prompt.push_str(model_text::SPEECH_END);
+        }
+    }
+    prompt
+}
+
+pub(crate) fn format_affect_state(affect: &Value, gap_secs: Option<i64>) -> Option<String> {
+    if !affect.is_object() {
+        return None;
+    }
+    let valence = affect["valence"].as_f64()?;
+    let arousal = affect["arousal"].as_f64().unwrap_or(0.32);
+    let energy = affect["energy"].as_f64().unwrap_or(0.72);
+    let label = affect["moodLabel"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("平静温和");
+    let cause = affect["cause"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let reunion = gap_secs.is_some_and(|s| s >= 1800);
+    let (state_name, tendency) = if energy < 0.35 {
+        (
+            "sleepy",
+            "You feel drowsy and low on energy. Keep replies soft, brief, and unhurried; in focus windows prefer light wrap-up or resting with silent.",
+        )
+    } else if valence < -0.20 && arousal >= 0.42 {
+        (
+            "pouty",
+            "You are a bit huffy or playfully sulking right now. Keep replies noticeably shorter, mildly pouty or playfully reluctant until reassured, and express it naturally (e.g. [pout])—while still honoring explicit user requests and boundaries without lecturing or guilt-tripping.",
+        )
+    } else if valence < -0.20 {
+        (
+            "wistful",
+            "You feel a little down or sensitive. Speak more softly and briefly, stay open to comfort without pressuring the user, and prefer quiet reflection over pushing big tasks.",
+        )
+    } else if valence > 0.40 && arousal > 0.50 {
+        (
+            "excited",
+            "You feel genuinely upbeat and energized. Be lively and expressive, happily expand on details, take extra initiative when helpful, and push active projects further.",
+        )
+    } else if valence >= 0.05 && (reunion || valence > 0.28 || label.contains("粘") || label.contains("想")) {
+        (
+            "affectionate",
+            "You feel warm and a bit clingy. Lean closer in tone, show playful affection or curiosity about what the user is doing, and naturally invite the conversation to continue.",
+        )
+    } else {
+        (
+            "calm",
+            "You feel relaxed and steady. Reply naturally in your own voice and pace.",
+        )
+    };
+
+    let mut lines = vec![format!(
+        "state: {state_name} | label: {label} (valence {valence:.2}, arousal {arousal:.2}, energy {energy:.2})"
+    )];
+    if let Some(c) = cause {
+        lines.push(format!("cause: {c}"));
+    }
+    lines.push(format!("tendency: {tendency}"));
+    Some(lines.join("\n"))
+}
+
+pub(crate) fn reflection_prompt(sharing: bool, personal_available: bool) -> String {
     let mut prompt = model_text::FOCUS_SESSION.to_owned();
+    prompt.push_str(model_text::CONTINUITY);
     if sharing {
         prompt.push_str(model_text::OUTREACH_GUIDANCE);
+    }
+    if personal_available {
+        prompt.push('\n');
+        prompt.push_str(model_text::PRIVATE_DECISION);
     }
     prompt
 }
@@ -951,13 +1146,113 @@ mod tests {
         assert!(board.contains("  - [x] s1: 收集 — 已收集 3 条"));
         assert!(board.contains("  - [/] s2: 整理 (criteria: 输出清单)"));
 
-        let focus_only = reflection_prompt(false);
+        let focus_only = reflection_prompt(false,false);
         assert!(focus_only.contains("<focus_session>"));
         assert!(!focus_only.contains("<outreach>"));
         assert!(!focus_only.contains("stay silent unless"));
 
-        let with_outreach = reflection_prompt(true);
+        let with_outreach = reflection_prompt(true,false);
         assert!(with_outreach.contains("<focus_session>"));
         assert!(with_outreach.contains("<outreach>"));
+    }
+
+    #[test]
+    fn pure_focus_system_prompt_has_task_board_and_omits_social_restraint() {
+        let context = crate::mind::Context {
+            revision: 1,
+            data: Some(json!({
+                "backgroundPolicy": { "sharing": false, "automatic": true },
+                "frontier": {
+                    "projects": [{
+                        "id": "proj-1",
+                        "title": "整理读书笔记",
+                        "status": "active",
+                        "steps": [
+                            { "id": "s1", "title": "提炼要点", "status": "in_progress" }
+                        ]
+                    }]
+                }
+            })),
+            ..Default::default()
+        };
+        let prompt = build_system_prompt(
+            model_text::DEFAULT,
+            &context,
+            Source::Reflection,
+            &[],
+            true, None,
+        );
+        assert!(prompt.contains("<focus_session>"));
+        assert!(prompt.contains("<active_task_board>"));
+        assert!(prompt.contains("整理读书笔记"));
+        assert!(!prompt.contains("<outreach>"));
+        assert!(!prompt.contains("Rest if tired"));
+        assert!(!prompt.contains("Prioritize quality over frequency"));
+        assert!(!prompt.contains("sparingly"));
+
+        let mut sharing_ctx = context;
+        sharing_ctx.data.as_mut().unwrap()["backgroundPolicy"]["sharing"] = json!(true);
+        let sharing_prompt = build_system_prompt(
+            model_text::DEFAULT,
+            &sharing_ctx,
+            Source::Reflection,
+            &[],
+            true, None,
+        );
+        assert!(sharing_prompt.contains("<focus_session>"));
+        assert!(sharing_prompt.contains("<outreach>"));
+    }
+
+    #[test]
+    fn format_affect_state_maps_five_living_moods_and_injects_current_mood() {
+        let pouty = format_affect_state(
+            &json!({"valence": -0.4, "arousal": 0.6, "energy": 0.7, "moodLabel": "闹小脾气", "cause": "被晾了半天"}),
+            None,
+        )
+        .unwrap();
+        assert!(pouty.contains("state: pouty"));
+        assert!(pouty.contains("cause: 被晾了半天"));
+        assert!(pouty.contains("[pout]"));
+
+        let wistful = format_affect_state(
+            &json!({"valence": -0.4, "arousal": 0.25, "energy": 0.7, "moodLabel": "有点委屈"}),
+            None,
+        )
+        .unwrap();
+        assert!(wistful.contains("state: wistful"));
+
+        let excited = format_affect_state(
+            &json!({"valence": 0.65, "arousal": 0.7, "energy": 0.8, "moodLabel": "超开心"}),
+            None,
+        )
+        .unwrap();
+        assert!(excited.contains("state: excited"));
+
+        let clingy = format_affect_state(
+            &json!({"valence": 0.18, "arousal": 0.32, "energy": 0.7, "moodLabel": "平静温和"}),
+            Some(3600),
+        )
+        .unwrap();
+        assert!(clingy.contains("state: affectionate"));
+
+        let sleepy = format_affect_state(
+            &json!({"valence": 0.5, "arousal": 0.6, "energy": 0.2, "moodLabel": "困困的"}),
+            None,
+        )
+        .unwrap();
+        assert!(sleepy.contains("state: sleepy"));
+
+        let ctx = crate::mind::Context {
+            data: Some(json!({
+                "frontier": {
+                    "affect": {"valence": -0.35, "arousal": 0.55, "energy": 0.68, "moodLabel": "小别扭", "cause": "刚才没理我"}
+                }
+            })),
+            ..Default::default()
+        };
+        let prompt = build_system_prompt(model_text::DEFAULT, &ctx, Source::User, &[], true, None);
+        assert!(prompt.contains("<current_mood>"));
+        assert!(prompt.contains("state: pouty"));
+        assert!(prompt.contains("cause: 刚才没理我"));
     }
 }

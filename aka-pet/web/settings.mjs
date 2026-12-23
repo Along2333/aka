@@ -1008,12 +1008,12 @@ $('#autoSwitch').onclick = async () => {
   try {
     await invoke('set_autonomy', { seconds });
     $('#autoSwitch').setAttribute('aria-checked', String(next));
-  } catch {}
+  } catch { $('#autoPolicy').textContent='未保存，请检查连接。'; }
 };
 
 $('#autoSecondsSelect').onchange = async e => {
   if ($('#autoSwitch').getAttribute('aria-checked') === 'true') {
-    await invoke('set_autonomy', { seconds: Number(e.target.value) }).catch(() => {});
+    try {await invoke('set_autonomy', { seconds: Number(e.target.value) });} catch { $('#autoPolicy').textContent='未保存，请检查连接。'; }
   }
 };
 
