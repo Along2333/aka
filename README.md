@@ -2,7 +2,7 @@
 
 **A lightweight, local-first AI desktop companion built with Rust, Tauri, and SQLite.**
 
-[简体中文](README_zh.md) · [Releases](../../releases) · [v0.5.0 Release Notes](docs/releases/v0.5.0.md) · [UECA Frontier Architecture](docs/UECA-Frontier.md)
+[简体中文](README_zh.md) · [Releases](../../releases) · [v0.6.0 Release Notes](docs/releases/v0.6.0.md) · [UECA Frontier Architecture](docs/UECA-Frontier.md)
 
 ![Rust](https://img.shields.io/badge/Rust-Core-orange) ![Tauri 2](https://img.shields.io/badge/Tauri-2-blue) ![SQLite](https://img.shields.io/badge/SQLite-Local--First-003B57) ![Windows x64](https://img.shields.io/badge/Windows%20x64-Portable-0078D6) ![11 Languages](https://img.shields.io/badge/UI-11%20Languages-2ea44f)
 
