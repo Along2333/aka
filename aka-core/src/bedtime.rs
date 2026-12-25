@@ -2,7 +2,7 @@
 use crate::{autonomy::Policy, dialogue::Dialogues, notes::LocalTime, Reply};
 use chrono::{Duration, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Bedtime {
@@ -97,7 +97,13 @@ impl Dialogues {
     pub fn bed_status(&mut self, t: LocalTime) -> Reply {
         let p = self.sync_bed(t)?;
         Ok(
-            json!({"sleeping":p.sleeping,"bedtimeActive":p.in_bed(),"bedtime":p.bedtime.as_ref().map(Bedtime::label)}),
+            json!({
+                "sleeping": p.sleeping,
+                "sleepingNow": p.sleeping,
+                "scheduled": p.bedtime.is_some(),
+                "bedtimeActive": p.in_bed(),
+                "bedtime": p.bedtime.as_ref().map(Bedtime::label)
+            }),
         )
     }
     pub fn bed_request(
@@ -267,6 +273,95 @@ impl Dialogues {
             "{receipt}，{label}。中途重启也会继续睡，到点起床。"
         )))
     }
+    pub fn sleep_tool(&mut self, args: &Value, t: LocalTime) -> Reply {
+        let action = args["action"].as_str().map(str::trim).unwrap_or("status");
+        match action {
+            "status" => self.bed_status(t),
+            "wake" | "cancel" => {
+                self.update_policy(|p| {
+                    p.release_bed(t);
+                    p.sleeping = false;
+                    p.scheduled_rest = false;
+                    Ok(())
+                })?;
+                Ok(json!({"ok":true,"sleeping":false,"bedtimeActive":false,"bedtime":null}))
+            }
+            "sleep_now" => {
+                let end_dt = if let Some(raw_end) = args["end"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let end_time = parse_hhmm(raw_end).ok_or("invalid_end_time")?;
+                    let mut candidate = t.offset().from_local_datetime(&t.date_naive().and_time(end_time)).single().ok_or("invalid_end_time")?;
+                    if candidate <= t {
+                        candidate += Duration::days(1);
+                    }
+                    candidate
+                } else {
+                    let mins = args["durationMinutes"].as_i64().unwrap_or(480).clamp(15, 720);
+                    t + Duration::minutes(mins)
+                };
+                let b = Bedtime {
+                    start: t.timestamp(),
+                    end: end_dt.timestamp(),
+                    label: format!("{} 至 {}", t.format("%m月%d日 %H:%M"), end_dt.format("%m月%d日 %H:%M")),
+                    entered: false,
+                };
+                let label = b.label();
+                let saved = self.update_policy(|p| {
+                    p.release_bed(t);
+                    p.bedtime = Some(b);
+                    p.reconcile(t);
+                    Ok(())
+                })?;
+                Ok(json!({
+                    "ok": true,
+                    "confirmed": true,
+                    "scheduled": true,
+                    "sleeping": saved.sleeping,
+                    "sleepingNow": saved.sleeping,
+                    "bedtime": label,
+                    "note": "You are now asleep until the wake-up time; this persists across restarts."
+                }))
+            }
+            "schedule" => {
+                let start_raw = args["start"].as_str().map(str::trim).ok_or("missing_start_time")?;
+                let end_raw = args["end"].as_str().map(str::trim).ok_or("missing_end_time")?;
+                let start_time = parse_hhmm(start_raw).ok_or("invalid_start_time")?;
+                let end_time = parse_hhmm(end_raw).ok_or("invalid_end_time")?;
+                let b = Bedtime::new(t, start_time, end_time, true).ok_or("invalid_bedtime_range")?;
+                let label = b.label();
+                let saved = self.update_policy(|p| {
+                    p.release_bed(t);
+                    p.bedtime = Some(b);
+                    p.reconcile(t);
+                    Ok(())
+                })?;
+                let note = if saved.sleeping {
+                    "Bedtime is confirmed and you are now asleep; persists across restarts."
+                } else {
+                    "Bedtime is confirmed and saved; it persists across restarts and will automatically put you to sleep at the scheduled start time. No user command or extra confirmation is needed."
+                };
+                Ok(json!({
+                    "ok": true,
+                    "confirmed": true,
+                    "scheduled": true,
+                    "sleeping": saved.sleeping,
+                    "sleepingNow": saved.sleeping,
+                    "bedtime": label,
+                    "note": note
+                }))
+            }
+            _ => Err("invalid_sleep_action"),
+        }
+    }
+}
+fn parse_hhmm(raw: &str) -> Option<NaiveTime> {
+    let cleaned = raw.trim().replace('：', ":");
+    let (h, m) = cleaned.split_once(':')?;
+    let hour: u32 = h.trim().parse().ok()?;
+    let min: u32 = m.trim().parse().ok()?;
+    if hour == 24 && min == 0 {
+        return NaiveTime::from_hms_opt(0, 0, 0);
+    }
+    NaiveTime::from_hms_opt(hour, min, 0)
 }
 fn number(s: &str) -> Option<u32> {
     if let Ok(n) = s.parse() {
@@ -434,5 +529,30 @@ mod tests {
         db.bed_request("/sleep 23:30 08:00", t).unwrap().unwrap();
         let p = db.sync_bed(t + Duration::hours(14)).unwrap();
         assert!(!p.sleeping && p.bedtime.is_none());
+    }
+    #[test]
+    fn model_sleep_tool_can_schedule_sleep_now_and_wake_independently() {
+        let mut db = Dialogues::open(std::path::Path::new(":memory:")).unwrap();
+        let t = evening();
+        let scheduled = db
+            .sleep_tool(&json!({"action":"schedule","start":"23:00","end":"07:30"}), t)
+            .unwrap();
+        assert_eq!(scheduled["ok"], true);
+        assert_eq!(scheduled["confirmed"], true);
+        assert_eq!(scheduled["scheduled"], true);
+        assert_eq!(scheduled["sleepingNow"], false);
+        assert!(db.sync_bed(t + Duration::hours(4)).unwrap().in_bed());
+
+        let now_sleep = db
+            .sleep_tool(&json!({"action":"sleep_now","end":"08:00"}), t)
+            .unwrap();
+        assert_eq!(now_sleep["ok"], true);
+        assert_eq!(now_sleep["confirmed"], true);
+        assert_eq!(now_sleep["sleepingNow"], true);
+        assert!(db.policy().unwrap().in_bed());
+
+        let woken = db.sleep_tool(&json!({"action":"wake"}), t).unwrap();
+        assert_eq!(woken["sleeping"], false);
+        assert!(db.policy().unwrap().bedtime.is_none());
     }
 }

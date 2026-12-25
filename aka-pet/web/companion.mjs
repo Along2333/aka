@@ -100,7 +100,10 @@ export function createCompanion(root,request,openSheet){
     search.placeholder=L.filter;search.setAttribute('aria-label',L.filter);root.append(search);
     const card=r=>{
       const expired=st.now-r.at>=86400*({emotion:1,temporary:3}[r.kind]??Infinity);
-      const detail=row(r.topic+' · '+r.value,[r.day+' · '+(expired?L.expired:r.active?L.active:L.pending),r.edited?L.corrected:r.count&&L.evidence+' · '+r.count,r.scene,L.source+' · '+r.quote,...r.history.map(h=>h.day+' · '+h.value)].filter(Boolean).join('\n'),actions(r,r.value));
+      const prefix=[r.contested?L.contested:'',r.kind==='taste'?L.taste:'',r.kind==='taste'&&r.stance==='differ'?L.stanceDiffer:''].filter(Boolean).join(' · ');
+      const title=(prefix?prefix+' · ':'')+r.topic+' · '+r.value;
+      const counterInfo=r.counterCount>0?L.counterLabel+' · '+r.counterCount:'';
+      const detail=row(title,[r.day+' · '+(expired?L.expired:r.active?L.active:L.pending),r.edited?L.corrected:r.count&&L.evidence+' · '+r.count,counterInfo,r.scene,L.source+' · '+r.quote,...r.history.map(h=>h.day+' · '+h.value)].filter(Boolean).join('\n'),actions(r,r.value));
       detail.dataset.search=[r.topic,r.value,r.scene,r.quote,...(r.sources||[]).map(p=>p.quote)].join(' ').toLowerCase();
       return detail;
     };

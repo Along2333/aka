@@ -49,7 +49,34 @@ struct Library {
     #[serde(rename = "optionalDelivery")]
     delivery: String,
     examples: Vec<[String; 3]>,
+    #[serde(default, rename = "seriousLens")]
+    serious_lens: String,
+    #[serde(default, rename = "seriousExamples")]
+    serious_examples: Vec<[String; 3]>,
 }
+
+const STOCK_TRANSITIONS: &[&str] = &[
+    "本质上",
+    "换个角度",
+    "归根结底",
+    "总而言之",
+    "不可否认",
+    "你说得很有道理",
+    "你说得对，不过",
+    "从另一个角度",
+    "一方面",
+    "另一方面",
+];
+
+const CONCEDE_PIVOTS: &[&str] = &[
+    "我认",
+    "我同意，但",
+    "我赞同",
+    "第一条",
+    "第二点",
+    "第三条",
+    "至于",
+];
 
 fn library() -> &'static Library {
     static BANK: std::sync::OnceLock<Library> = std::sync::OnceLock::new();
@@ -60,26 +87,180 @@ fn library() -> &'static Library {
 pub fn perspective() -> String {
     let bank = library();
     let anchors = bank.examples.iter().filter(|row| row[0] != "reference").collect::<Vec<_>>();
-    json!({"perspective": bank.perspective, "optionalDelivery": bank.delivery, "examples": anchors}).to_string()
+    let mut obj = json!({"perspective": bank.perspective, "optionalDelivery": bank.delivery, "examples": anchors});
+    if !bank.serious_lens.is_empty() {
+        obj["seriousLens"] = json!(bank.serious_lens);
+    }
+    obj.to_string()
+}
+
+fn strip_cues(text: &str) -> &str {
+    let mut s = text.trim_start();
+    while let Some(t) = s.strip_prefix('[').and_then(|v| v.split_once(']')) {
+        if cue(s).is_none() && !t.0.starts_with("act:") && !t.0.starts_with("move:") {
+            break;
+        }
+        s = t.1.trim_start();
+    }
+    s.trim()
+}
+
+fn has_numbered_list(text: &str) -> bool {
+    let has_one = text.contains("1.") || text.contains("1、") || text.contains("第一");
+    let has_two = text.contains("2.") || text.contains("2、") || text.contains("第二");
+    has_one && has_two
+}
+
+fn exchange_median_chars(recent: &[&Turn]) -> Option<usize> {
+    if recent.len() < 2 {
+        return None;
+    }
+    let mut lens = Vec::with_capacity(recent.len() * 2);
+    for t in recent {
+        let u = crate::notes::split_input(&t.text).1.trim().chars().count();
+        let a = strip_cues(&t.reply).chars().count();
+        if u > 0 {
+            lens.push(u);
+        }
+        if a > 0 {
+            lens.push(a);
+        }
+    }
+    if lens.len() < 2 {
+        return None;
+    }
+    lens.sort_unstable();
+    Some(lens[lens.len() / 2])
+}
+
+fn convergence(recent: &[&Turn], text: &str) -> Option<Value> {
+    let transitions: usize = recent
+        .iter()
+        .take(2)
+        .map(|t| {
+            let reply = strip_cues(&t.reply);
+            STOCK_TRANSITIONS.iter().filter(|p| reply.contains(**p)).count()
+        })
+        .sum();
+    let pivots: usize = recent
+        .iter()
+        .take(2)
+        .map(|t| {
+            let reply = strip_cues(&t.reply);
+            CONCEDE_PIVOTS.iter().filter(|p| reply.contains(**p)).count()
+        })
+        .sum();
+    let mirrored = recent.first().is_some_and(|last| {
+        let user_prev = crate::notes::split_input(&last.text).1;
+        let reply_prev = strip_cues(&last.reply);
+        let u_start: String = words(user_prev).chars().take(2).collect();
+        let a_start: String = words(reply_prev).chars().take(2).collect();
+        let same_open = u_start.chars().count() >= 2 && u_start == a_start;
+        let same_list = has_numbered_list(reply_prev)
+            && (has_numbered_list(user_prev) || has_numbered_list(text));
+        let u_paras = user_prev.split("\n\n").filter(|s| !s.trim().is_empty()).count();
+        let a_paras = reply_prev.split("\n\n").filter(|s| !s.trim().is_empty()).count();
+        let u_len = user_prev.trim().chars().count();
+        let a_len = reply_prev.chars().count();
+        let same_essay = u_paras >= 2
+            && a_paras >= 2
+            && u_len >= 120
+            && a_len >= 120
+            && u_len.abs_diff(a_len) * 4 <= u_len.max(a_len);
+        same_open || same_list || same_essay
+    });
+    if transitions == 0 && pivots < 2 && !mirrored {
+        return None;
+    }
+    Some(json!({
+        "stockTransitionsInLastTwo": transitions,
+        "concedePivotsInLastTwo": pivots,
+        "mirroredStructure": mirrored,
+    }))
+}
+
+fn serious_rhythm(text: &str, recent: &[&Turn]) -> Option<&'static str> {
+    let bank = &library().serious_examples;
+    if bank.is_empty() {
+        return None;
+    }
+    let mut best = None;
+    let mut high = 0usize;
+    for [_, inputs, line] in bank {
+        if recent.iter().any(|t| t.reply.contains(line.as_str())) {
+            continue;
+        }
+        let score = crate::mind::terms(text)
+            .intersection(&crate::mind::terms(inputs))
+            .count();
+        if score > high {
+            high = score;
+            best = Some(line.as_str());
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+    let idx = (text.chars().count() + recent.len()) % bank.len();
+    bank.iter()
+        .cycle()
+        .skip(idx)
+        .take(bank.len())
+        .find(|[_, _, line]| !recent.iter().any(|t| t.reply.contains(line.as_str())))
+        .map(|[_, _, line]| line.as_str())
 }
 
 // Only surface a rhythm on current evidence. Never use the reply as a fact or search key.
-fn rhythm(text: &str, recent: &[&Turn]) -> Option<&'static str> {
-    if text.chars().count() > 120 { return None; }
-    let mut best = None;
-    let mut high = 0;
-    for [_, inputs, line] in &library().examples {
-        let score = inputs.split_whitespace().filter(|s| text.contains(s))
-            .map(|s| s.chars().count()).max().unwrap_or(0);
-        if score <= high || recent.iter().any(|t| t.reply.contains(line.as_str())) { continue; }
-        if recent.iter().take(3).any(|t| {
-            let prior = crate::notes::split_input(&t.text).1;
-            inputs.split_whitespace().any(|s| prior.contains(s))
-        }) { continue; }
-        high = score;
-        best = Some(line.as_str());
+fn rhythm(text: &str, recent: &[&Turn], serious: bool) -> Option<&'static str> {
+    if !serious && text.chars().count() <= 120 {
+        let mut best = None;
+        let mut high = 0;
+        for [_, inputs, line] in &library().examples {
+            let score = inputs.split_whitespace().filter(|s| text.contains(s))
+                .map(|s| s.chars().count()).max().unwrap_or(0);
+            if score <= high || recent.iter().any(|t| t.reply.contains(line.as_str())) { continue; }
+            if recent.iter().take(3).any(|t| {
+                let prior = crate::notes::split_input(&t.text).1;
+                inputs.split_whitespace().any(|s| prior.contains(s))
+            }) { continue; }
+            high = score;
+            best = Some(line.as_str());
+        }
+        if best.is_some() {
+            return best;
+        }
     }
-    best
+    if serious {
+        return serious_rhythm(text, recent);
+    }
+    None
+}
+
+/// Compact post-history fallback anchor for long or serious chats to curb attention decay and convergence.
+pub fn turn_anchor(data: &Value, visible_turns: usize) -> Option<String> {
+    let signals = data.get("conversationSignals").filter(|v| v.is_object())?;
+    let sustained = signals["sustainedTurns"].as_u64().unwrap_or(0);
+    let median = signals["recentExchangeMedianChars"].as_u64().unwrap_or(0);
+    let has_convergence = signals.get("convergenceSignals").is_some_and(Value::is_object);
+    let serious_sustained = sustained >= 4 && median >= 45;
+    if visible_turns < 8 && !has_convergence && !serious_sustained {
+        return None;
+    }
+    let mut parts = vec![
+        "Literal-first: treat only spoken words and visible cues as facts; never mind-read unstated feelings or motives.".to_owned(),
+    ];
+    let lens = data["seriousLens"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(library().serious_lens.as_str());
+    if !lens.is_empty() && (serious_sustained || visible_turns >= 8) {
+        parts.push(lens.to_owned());
+    }
+    if has_convergence {
+        parts.push("Break mirrored phrasing, point-by-point replies, and concede-then-pivot openers; pick one angle in your own rhythm.".to_owned());
+    }
+    Some(parts.join(" "))
 }
 
 fn last_expression(reply: &str) -> Option<&str> {
@@ -90,9 +271,9 @@ fn last_expression(reply: &str) -> Option<&str> {
     })
 }
 
-fn continuity(recent: &[&Turn], text: &str, gap: Option<i64>) -> Value {
+fn continuity(recent: &[&Turn], text: &str, gap: Option<i64>, serious: bool) -> Value {
     let mut signals = json!({});
-    if let Some(line) = rhythm(text, recent) {
+    if let Some(line) = rhythm(text, recent, serious) {
         signals["fictionalRhythm"] = json!(line);
     }
     let terms = crate::mind::terms(text);
@@ -125,15 +306,25 @@ pub fn frame(data: &Value, h: &History, v: &Visibility, text: &str) -> Value {
         let prefix = s.chars().take(2).collect::<String>();
         starts.iter().skip(1).any(|prior| prior.starts_with(&prefix))
     });
+    let median_exchange = exchange_median_chars(&recent);
+    let serious = text.chars().count() > 45
+        || (recent.len() >= 2 && median_exchange.is_some_and(|m| m >= 45));
     let mut result = json!({
         "recentExpressionsOldestFirst":cues,
         "questionsInLastThree":questions,
         "repeatedOpening":repeated,
         "afterPause":gap.is_some_and(|s| s >= 1800),
         "unfinishedInput":data["interruptedTurns"].as_array().is_some_and(|a| !a.is_empty()),
-        "energy":data["frontier"]["affect"]["energy"]
+        "energy":data["frontier"]["affect"]["energy"],
+        "sustainedTurns":recent.len()
     });
-    result["thread"] = continuity(&recent, text, gap);
+    if let Some(m) = median_exchange {
+        result["recentExchangeMedianChars"] = json!(m);
+    }
+    if let Some(conv) = convergence(&recent, text) {
+        result["convergenceSignals"] = conv;
+    }
+    result["thread"] = continuity(&recent, text, gap, serious);
     if data["learningAllowed"] != true { return result; }
     let current = crate::mind::terms(text);
     let mut ranked = vec![];
@@ -190,7 +381,7 @@ mod tests {
         assert!(bank.examples.len() >= 100);
         assert!(bank.examples.iter().all(|row| row.iter().all(|s| !s.is_empty())));
         let scene = &bank.examples[0][1];
-        assert!(rhythm(scene, &[]).is_some());
+        assert!(rhythm(scene, &[], false).is_some());
         h.turns[2].text = scene.clone();
         h.turns[2].reply = "[joy] Ha\nAh [sad]".into();
         let a = frame(&json!({}), &h, &view, scene);
@@ -249,5 +440,61 @@ mod tests {
         let b = frame(&json!({"learningAllowed":true,"runtimeObservations":{"secondsSinceLastDirectReply":1800}}),&h,&v,"");
         assert_eq!(b["recentExpressionsOldestFirst"],json!([]));
         assert_eq!(b["afterPause"],true);
+    }
+
+    #[test]
+    fn serious_context_and_convergence_respect_visibility() {
+        let mut h = History::default();
+        let long_u = "我觉得在设计长期陪伴系统时，最重要的是把记忆边界和行为约束写死，否则模型一到长对话就容易飘。";
+        let long_a = "本质上这确实是一个权衡，换个角度看：1. 边界要清楚；2. 也要留出灵活空间。";
+        for _ in 0..4 {
+            h.append(Turn {
+                delivery_id: None,
+                memory_id: None,
+                references: vec![],
+                source: Source::User,
+                text: long_u.into(),
+                reply: long_a.into(),
+            });
+        }
+        let v = Visibility::default();
+        let a = frame(&json!({}), &h, &v, "1. 我还是更看重可控性；2. 否则出了问题很难排查。");
+        assert_eq!(a["sustainedTurns"], 4);
+        assert!(a["recentExchangeMedianChars"].as_u64().unwrap() >= 45);
+        assert_eq!(a["convergenceSignals"]["stockTransitionsInLastTwo"], 4);
+        assert_eq!(a["convergenceSignals"]["mirroredStructure"], true);
+        assert!(a["thread"]["fictionalRhythm"].is_string());
+
+        for t in &mut h.turns {
+            t.memory_id = Some("hidden".into());
+        }
+        let b = frame(&json!({}), &h, &v, "嗯");
+        assert_eq!(b["sustainedTurns"], 0);
+        assert!(b["convergenceSignals"].is_null());
+        assert!(b["recentExchangeMedianChars"].is_null());
+    }
+
+    #[test]
+    fn turn_anchor_only_fires_when_needed_and_stays_compact() {
+        assert!(turn_anchor(&json!({}), 12).is_none());
+        let calm = json!({"conversationSignals": {"sustainedTurns": 2, "recentExchangeMedianChars": 12}});
+        assert!(turn_anchor(&calm, 3).is_none());
+
+        let long_chat = turn_anchor(&calm, 8).unwrap();
+        assert!(long_chat.contains("Literal-first"));
+        assert!(long_chat.contains("serious discussion"));
+        assert!(long_chat.chars().count() < 600);
+
+        let conv = json!({
+            "seriousLens": "Custom lens: test edge cases first.",
+            "conversationSignals": {
+                "sustainedTurns": 2,
+                "convergenceSignals": {"stockTransitionsInLastTwo": 2, "mirroredStructure": false}
+            }
+        });
+        let anchor = turn_anchor(&conv, 2).unwrap();
+        assert!(anchor.contains("Literal-first"));
+        assert!(anchor.contains("Break mirrored phrasing"));
+        assert!(!anchor.contains("Custom lens"));
     }
 }

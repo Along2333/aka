@@ -2,7 +2,7 @@
 
 **基于 Rust + Tauri + SQLite 构建的轻量级、本地优先 AI 桌面伴侣。**
 
-[English](README.md) · [Releases](../../releases) · [v0.6.0 发行说明](docs/releases/v0.6.0.md) · [UECA Frontier 架构文档](docs/UECA-Frontier.md)
+[English](README.md) · [Releases](../../releases) · [v0.6.1 发行说明](docs/releases/v0.6.1.md) · [UECA Frontier 架构文档](docs/UECA-Frontier.md)
 
 ![Rust](https://img.shields.io/badge/Rust-Core-orange) ![Tauri 2](https://img.shields.io/badge/Tauri-2-blue) ![SQLite](https://img.shields.io/badge/SQLite-本地优先-003B57) ![Windows x64](https://img.shields.io/badge/Windows%20x64-便携版-0078D6) ![11 Languages](https://img.shields.io/badge/界面-11%20种语言-2ea44f)
 

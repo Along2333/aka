@@ -329,6 +329,7 @@ impl Model {
         };
 
         let mut messages = vec![json!({"role":"system","content":sys_prompt(has_tools)})];
+        let mut visible_turns = 0usize;
         for turn in &history.turns {
             if turn
                 .references
@@ -345,15 +346,31 @@ impl Model {
             }
             if !matches!(turn.source, Source::Reflection) {
                 messages.push(input(turn.source, &turn.text));
+                visible_turns += 1;
             }
             messages.push(json!({"role":"assistant","content":turn.reply}));
         }
+        let anchor = if matches!(source, Source::User) && extra_messages.is_empty() && images.is_empty() {
+            context
+                .data
+                .as_ref()
+                .and_then(|d| crate::conversation::turn_anchor(d, visible_turns))
+        } else {
+            None
+        };
         let merged_user_text = if matches!(source, Source::User) {
             let (observation, user) = crate::notes::split_input(text);
+            let mut prefix = String::new();
+            if let Some(a) = anchor {
+                prefix.push_str(&format!("<turn_anchor>{a}</turn_anchor>\n"));
+            }
             if let Some(line) = observation.filter(|_| sensor.is_none()) {
-                format!("<desktop_observation>{line}</desktop_observation>\n{user}")
-            } else {
+                prefix.push_str(&format!("<desktop_observation>{line}</desktop_observation>\n"));
+            }
+            if prefix.is_empty() {
                 user.to_owned()
+            } else {
+                format!("{prefix}{user}")
             }
         } else {
             text.to_owned()
@@ -828,6 +845,13 @@ pub(crate) fn build_system_prompt(
     use_tools: bool,
     sensor: Option<&str>,
 ) -> String {
+    let has_active_task = context.data.as_ref().is_some_and(|d| {
+        d["commitments"]["tasks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|p| matches!(p["state"].as_str(), Some("ready" | "running" | "review" | "asking")))
+    });
     let mut prompt = base_prompt.to_owned();
     prompt.push_str("\n<execution_policy>");
     if use_tools {
@@ -835,7 +859,9 @@ pub(crate) fn build_system_prompt(
     } else if !extra_messages.is_empty() && !matches!(source, Source::Reflection) {
         prompt.push_str("\nTool step limit reached for this turn. Reply directly to the user using only the results already obtained.");
     }
-    if context.data.is_some() {
+    if context.data.is_some()
+        && (matches!(source, Source::Reflection) || !extra_messages.is_empty() || has_active_task || !use_tools)
+    {
         prompt.push_str(model_text::EVIDENCE);
     }
     prompt.push_str("\n</execution_policy>");
@@ -869,9 +895,12 @@ pub(crate) fn build_system_prompt(
         prompt.push('\n');
         if matches!(source, Source::Reflection) && !sharing {
             prompt.push_str(model_text::FOCUS_CONTEXT);
-        } else {
+        } else if matches!(source, Source::Reflection) {
             prompt.push_str(model_text::CONTEXT);
             prompt.push_str(model_text::COMPANION);
+        } else {
+            prompt.push_str(model_text::CONTEXT);
+            prompt.push_str(model_text::COMPANION_CHAT);
         }
         if data.get("interruptedTurns").is_some() {
             prompt.push_str(model_text::INTERRUPT);
@@ -902,9 +931,8 @@ pub(crate) fn build_system_prompt(
         prompt.push_str(model_text::JOURNAL);
     }
     if matches!(source, Source::User) && context.data.as_ref().is_some_and(|d| d["commitments"].is_object()) {
-        let fresh = use_tools && extra_messages.is_empty() && context.data.as_ref()
-            .is_some_and(|d| d["commitments"]["tasks"].as_array().is_some_and(Vec::is_empty));
-        if fresh {
+        let lightweight = use_tools && extra_messages.is_empty() && !has_active_task;
+        if lightweight {
             prompt.push_str(model_text::TASK_START);
         } else {
             prompt.push_str(model_text::TASKS);
@@ -1254,5 +1282,43 @@ mod tests {
         assert!(prompt.contains("<current_mood>"));
         assert!(prompt.contains("state: pouty"));
         assert!(prompt.contains("cause: 刚才没理我"));
+    }
+
+    #[test]
+    fn casual_chat_defers_heavy_task_rules_until_active_or_tool_loop() {
+        let done_only = crate::mind::Context {
+            data: Some(json!({
+                "commitments": { "tasks": [{ "id": "t1", "state": "done" }] },
+                "conversationSignals": {}
+            })),
+            ..Default::default()
+        };
+        let casual = build_system_prompt(model_text::DEFAULT, &done_only, Source::User, &[], true, None);
+        assert!(casual.contains(model_text::TASK_START));
+        assert!(!casual.contains(model_text::TASKS));
+        assert!(!casual.contains(model_text::PERSONAL));
+        assert!(!casual.contains(model_text::EVIDENCE));
+        assert!(!casual.contains("During background reflection"));
+
+        let active = crate::mind::Context {
+            data: Some(json!({
+                "commitments": { "tasks": [{ "id": "t2", "state": "running" }] },
+                "conversationSignals": {}
+            })),
+            ..Default::default()
+        };
+        let heavy = build_system_prompt(model_text::DEFAULT, &active, Source::User, &[], true, None);
+        assert!(heavy.contains(model_text::TASKS));
+        assert!(heavy.contains(model_text::PERSONAL));
+        assert!(heavy.contains(model_text::EVIDENCE));
+
+        let mut tools = crate::agent::tool_definitions(false, false, Default::default(), Default::default());
+        crate::agent::defer_specialists(&mut tools);
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["function"]["name"].as_str()).collect();
+        assert!(names.contains(&"self_affect_update"));
+        assert!(names.contains(&"companion_learn"));
+        assert!(names.contains(&"sleep_schedule"));
+        assert!(names.contains(&"load_specialists"));
+        assert!(!names.contains(&"memory_plan"));
     }
 }

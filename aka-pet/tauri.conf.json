@@ -1,6 +1,6 @@
 {
   "productName": "Aka",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "identifier": "local.aka.shell",
   "build": { "frontendDist": "web" },
   "app": {
