@@ -1,77 +1,33 @@
-# Aka
+# Aka · Dafeiyu
 
-**A lightweight, local-first AI desktop companion built with Rust, Tauri, and SQLite.**
+[简体中文](README_zh.md) · [Download for Windows](https://github.com/Along2333/aka/releases/latest) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-[简体中文](README_zh.md) · [Releases](../../releases) · [v0.6.2 Release Notes](docs/releases/v0.6.2.md) · [UECA Frontier Architecture](docs/UECA-Frontier.md)
+[![Windows CI](https://github.com/Along2333/aka/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Along2333/aka/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/Along2333/aka)](https://github.com/Along2333/aka/releases/latest)
+[![Release asset downloads](https://img.shields.io/github/downloads/Along2333/aka/total?label=asset%20downloads)](https://github.com/Along2333/aka/releases)
+[![Custom license MITNC-1.0](https://img.shields.io/badge/custom%20license-MITNC--1.0-blue)](LICENSE)
 
-![Rust](https://img.shields.io/badge/Rust-Core-orange) ![Tauri 2](https://img.shields.io/badge/Tauri-2-blue) ![SQLite](https://img.shields.io/badge/SQLite-Local--First-003B57) ![Windows x64](https://img.shields.io/badge/Windows%20x64-Portable-0078D6) ![11 Languages](https://img.shields.io/badge/UI-11%20Languages-2ea44f)
+**A Windows desktop pet you can try offline.** Drag Dafeiyu off the taskbar and let go. Connect a model for conversation, inspectable memories and follow-ups on unfinished interests. Built with Rust, Tauri 2 and SQLite. Source available under the custom MITNC-1.0 license.
 
-**Aka** runs as a standalone portable app on Windows x64 (with macOS/Linux screen-capture, desktop-sensing, and CUA backends in source) and ships with **Dafeiyu** (a blue-haired whale girl) as the default companion. Extract and run `Aka.exe` to interact with the desktop pet offline; connect any OpenAI-compatible Chat Completions API to unlock conversation, auditable long-term memory, opt-in desktop tools, and **UECA Frontier** continuous self-growth.
+## First run
 
----
+1. On Windows x64 with [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), download **Aka-windows-x64.zip** from [the latest release](https://github.com/Along2333/aka/releases/latest). Extract the entire archive to a new writable folder. GitHub’s source archives require a build.
+2. Run **Aka.exe** and use the gear to explore actions. Offline play needs no account, API key or paid model. macOS and Linux sensing and control backends are in source only for this distribution.
+3. For chat, open **Model & Connection**. Enter a full compatible Chat Completions URL (e.g. `https://api.example.com/v1/chat/completions`), model ID and any required API key. Save and connect. A local loopback endpoint also works. Both chat and background reflection send context to the chosen provider and may incur charges. Review intervals and budgets first. Screen and file permissions are optional.
 
-## Why Aka
+**Which build?** Technical notes below track main. [v0.6.1](docs/releases/v0.6.1.md) covers chat preferences and routines. [v0.6.2 source notes](docs/releases/v0.6.2.md) cover due follow-ups and stage diagnostics. Check the tag attached to your ZIP. The downloads badge counts release assets, not people.
 
-- **Lightweight & Portable**: Rust core + Tauri 2 shell + SQLite. No Electron bloat, no cloud account, no installer required — unzip to any writable folder and run `Aka.exe`.
-- **Model-Agnostic & Offline-Capable**: Works offline as an interactive desktop pet, or connects to any OpenAI-compatible Chat Completions endpoint (cloud or local loopback).
-- **Auditable Long-Term Memory & Continuous Growth ([UECA Frontier](docs/UECA-Frontier.md))**:
-  - SQLite-authoritative storage for cross-session dialogue, long-term memories, personal projects, and reminders;
-  - Continuous affect field (valence, arousal, energy), evolving viewpoints, and autonomous idle reflection even with all external tools off;
-  - Every inferred preference and memory can be inspected with dated evidence, corrected, retracted, or permanently forgotten, with verified snapshot backups.
-- **Natural, Non-Intrusive Desktop Interaction**:
-  - Auto-segmented speech bubbles, head-floating thought bubbles while thinking, taskbar roaming, cursor gaze tracking, drag pendulum lag, and throw/bounce physics;
-  - 24 built-in inline stickers plus hot-reloaded custom stickers, clipboard image paste (`Ctrl+V`) for vision models, voice input, and structured option cards (`pet_ask`);
-  - Proactive messages automatically wait while you are typing, in full-screen apps, or resting.
-- **Opt-In Tool Library (Off by Default)**:
-  - Independent switches for a **collapsible multi-tab WebView2 browser**, **screen visual perception**, **desktop input control (CUA)**, and **controlled terminal execution (`cua_terminal`)**;
-  - Disabled tools are never exposed to the model; `cua_terminal` is non-interactive with 1–30 s timeouts and bounded output, and CUA typing into terminal windows or `Win+R` is blocked while terminal permission is off.
-- **Highly Customizable & 11-Language UI**:
-  - Import transparent PNG, WebP, GIF, or JPEG images, or compatible Live2D packs, and switch back to Dafeiyu anytime;
-  - Isolated per-profile storage, editable personas, three multilingual seed personas (Dafeiyu, Winter, Whale), and 11 UI languages (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `fr`, `de`, `es-419`, `pt-BR`, `it`, `ru`).
+**Upgrades and troubleshooting** Exit from the tray and back up the entire old folder including local-data. Try a clean extraction, quit, then migrate local-data as a unit. Roll back with the matching old program and backup. For a blank window, check WebView2, missing files and write access. If only chat fails, check endpoint path, model ID and quota without sharing credentials.
 
----
+Captured from the v0.6.1 portable app with a fresh profile. Offline idle animation and settings in Chinese, no model connected.
 
-## Quick Start
+<img src="docs/media/idle.gif" width="192" alt="Dafeiyu · 大肥鱼"> <img src="docs/media/settings.png" width="510" alt="Aka settings · 桌宠与外观">
 
-### Option 1: Portable Windows Build (Recommended)
-
-1. Download `Aka-windows-x64.zip` from [Releases](../../releases) and extract it to an empty writable folder (requires Windows WebView2 Runtime, preinstalled on most Windows 10/11 systems).
-2. Double-click `Aka.exe` to start offline.
-3. Click the gear icon → **Model & Connection**, enter a full Chat Completions URL (e.g. `https://api.example.com/v1/chat/completions`), model ID, and API key, then save and connect.
-   - Plain HTTP is restricted to loopback (`127.0.0.1` / `localhost`).
-   - To pass credentials for a single session without saving them, launch via `Start-Aka.ps1`.
-
-<details>
-<summary><strong>Option 2: Build & Test from Source (Windows x64)</strong></summary>
-
-Requires Windows x64, stable Rust (MSVC C++ Build Tools + Windows SDK), Node.js 20+, and WebView2 Runtime. Run in PowerShell from the repository root:
-
-```powershell
-$ErrorActionPreference = 'Stop'
-$env:CARGO_TARGET_DIR = Join-Path $PWD 'target'
-$env:RUSTFLAGS = '-D warnings'
-foreach ($crate in 'aka-core','aka-pet') {
-    cargo test --locked --manifest-path "$crate/Cargo.toml"
-    if ($LASTEXITCODE) { throw $crate }
-    cargo build --locked --release --manifest-path "$crate/Cargo.toml"
-    if ($LASTEXITCODE) { throw $crate }
-}
-node --test "aka-core/tests/*.test.mjs" "aka-pet/tests/*.test.mjs"
-if ($LASTEXITCODE) { throw 'Node tests failed' }
-New-Item -ItemType Directory -Force target/portable | Out-Null
-Copy-Item target/release/aka-pet.exe target/portable/Aka.exe
-Copy-Item target/release/aka-core.exe,target/release/WebView2Loader.dll,aka-pet/Start-Aka.ps1 target/portable/
-Copy-Item LICENSE,THIRD_PARTY_LICENSES.md,README.md,README_zh.md target/portable/
-New-Item -ItemType Directory -Force target/portable/docs | Out-Null
-Copy-Item -Recurse -Force docs/releases target/portable/docs/
-Start-Process ./target/portable/Aka.exe
-```
-
-</details>
-
----
+[UECA Frontier](docs/UECA-Frontier.md) includes design goals. Inspect [state](aka-core/src/mind.rs), [autonomous choices](aka-core/src/life.rs) and [commitments](aka-core/src/commitments.rs) for implementation. For other shells see the [Rust](aka-core/hosts/rust.rs) and [Electron](aka-core/hosts/electron.cjs) stdio examples. Hosts must enforce permissions and data isolation. Third-party assets require separate rights.
 
 ## Architecture
+
+[Source builds and tests](CONTRIBUTING.md) · [Community conduct](CODE_OF_CONDUCT.md) · The ZIP includes release docs only. See [GitHub](https://github.com/Along2333/aka) for images and source links.
 
 - `aka-pet/`: Tauri 2 desktop shell handling character rendering (`web/dafeiyu.mjs` and custom/Live2D rigs), desktop physics, speech bubbles, settings UI, tool bridge, and proactive inbox.
 - `aka-core/`: Standalone Rust child process communicating over stdio JSON, managing SQLite storage, memory retrieval, agent tool loop, and the UECA Frontier state machine.

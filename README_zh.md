@@ -1,77 +1,33 @@
-# Aka
+# Aka · 大肥鱼
 
-**基于 Rust + Tauri + SQLite 构建的轻量级、本地优先 AI 桌面伴侣。**
+[English](README.md) · [下载便携版](https://github.com/Along2333/aka/releases/latest) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-[English](README.md) · [Releases](../../releases) · [v0.6.2 发行说明](docs/releases/v0.6.2.md) · [UECA Frontier 架构文档](docs/UECA-Frontier.md)
+[![Windows CI](https://github.com/Along2333/aka/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Along2333/aka/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/Along2333/aka)](https://github.com/Along2333/aka/releases/latest)
+[![Release asset downloads](https://img.shields.io/github/downloads/Along2333/aka/total?label=asset%20downloads)](https://github.com/Along2333/aka/releases)
+[![Custom license MITNC-1.0](https://img.shields.io/badge/custom%20license-MITNC--1.0-blue)](LICENSE)
 
-![Rust](https://img.shields.io/badge/Rust-Core-orange) ![Tauri 2](https://img.shields.io/badge/Tauri-2-blue) ![SQLite](https://img.shields.io/badge/SQLite-本地优先-003B57) ![Windows x64](https://img.shields.io/badge/Windows%20x64-便携版-0078D6) ![11 Languages](https://img.shields.io/badge/界面-11%20种语言-2ea44f)
+**离线也能玩的 Windows 桌宠。** 大肥鱼会在任务栏散步，试试拖起她再松手。接上模型后可以聊天、查看和修正记忆，或让她在空闲时继续关心的事。Rust + Tauri 2 + SQLite，源码按自定义 MITNC-1.0 许可公开。
 
-**Aka** 是面向 Windows x64 的独立便携式桌面伴侣（源码同时包含 macOS / Linux 的屏幕采集、桌面感知与 CUA 后端），内置默认形象**大肥鱼（蓝发鲸鱼娘）**。解压后双击 `Aka.exe` 即可离线体验桌宠互动与配置面板；接入任意 OpenAI 兼容 Chat Completions 接口后，即可开启自然对话、可审计长期记忆、按需授权的工具能力以及 **UECA Frontier** 持续自我成长。
+## 第一次启动
 
----
+1. 在 Windows x64 上准备 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，从[最新发行页](https://github.com/Along2333/aka/releases/latest)下载 **Aka-windows-x64.zip**，完整解压到新的可写目录。Source code 压缩包需要自行构建。
+2. 双击 **Aka.exe**，打开齿轮试试切换动作。离线互动无需账号、密钥或模型费用。macOS 与 Linux 的感知和操作后端在源码中，Windows 便携包不适用于这两个平台。
+3. 想聊天时进入 **模型与连接**，填写兼容 Chat Completions 的完整地址（例如 `https://api.example.com/v1/chat/completions`）、模型 ID 和服务所需的密钥，保存并连接。可选本机回环服务。聊天和后台思考都会向所选服务发送相关上下文，可能计费。先检查自主间隔与预算，按需授权工具。离线体验不用打开屏幕或文件权限。
 
-## 核心优势
+**版本怎么选？** 下方技术说明对应 main。[v0.6.1](docs/releases/v0.6.1.md) 有聊天偏好和作息，[v0.6.2 源码](docs/releases/v0.6.2.md) 增加到期回访与阶段诊断。下载时以发行页中附有 ZIP 的版本为准。徽章统计发行资产下载次数，无法推算安装人数。
 
-- **真正轻量，解压即用**：Rust 核心 + Tauri 2 桌面外壳 + SQLite，无 Electron 臃肿体积、无需注册云账号、无需安装，解压到任意可写目录即可运行。
-- **模型自由，离线可用**：不绑定任何大模型厂商，支持任意 OpenAI 兼容接口（云端或本地回环服务），不连模型时也可完全离线当作桌宠把玩。
-- **会成长、可审计的长期记忆（[UECA Frontier](docs/UECA-Frontier.md)）**：
-  - 以 SQLite 为权威存储，保存跨会话对话、长期记忆、个人项目与定时提醒；
-  - 持续维护情感场（效价 / 唤醒度 / 精力）、独立观点与好奇心演化，即使关闭所有外部工具仍能自主反思与回忆；
-  - 每条推测偏好与记忆均支持查看带日期的依据、手动纠正或彻底遗忘，并提供可校验的快照备份与恢复。
-- **自然不打扰的桌面交互**：
-  - 自动分段气泡与头顶思考泡、任务栏边缘漫步、视线跟随、拖拽摆动与甩飞物理反弹；
-  - 内置 24 款聊天表情并支持热加载自定义表情、剪贴板贴图（`Ctrl+V`）多模态识别、语音输入与选项卡片（`pet_ask`）；
-  - 主动消息会自动避开打字、全屏应用和休息时段，重启后自动去重。
-- **默认全关的安全边界**：
-  - **内置多标签 WebView2 浏览器**、**屏幕视觉感知**、**桌面键鼠操控（CUA）**、**受控终端执行（`cua_terminal`）** 四项能力默认全部关闭，未开启时绝不向模型暴露对应工具；
-  - 受控终端仅执行非交互命令（1–30 秒超时、输出限长），终端权限关闭时同时拦截 CUA 向终端窗口或 `Win+R` 运行框输入。
-- **高度可定制与 11 种语言**：
-  - 支持导入透明 PNG / WebP / GIF / JPEG 或兼容 Live2D 模型包，随时一键切回大肥鱼；
-  - 多档案隔离、自由编辑人格、内置三套多语言种子人格（大肥鱼、冬栖 Winter、小鲸 Whale）以及 11 种界面语言。
+**升级或排错** 先从托盘退出，另存整个旧目录，包括 local-data。用新目录测试后退出，再迁移完整的 local-data。回退时用旧程序和配套备份。窗口空白先检查 WebView2、解压是否完整和写权限。只有聊天失败时，核对模型 ID、完整路径与服务额度，勿公开密钥。
 
----
+下图来自 v0.6.1 便携版的全新档案，实录离线待机和中文设置页，未连接模型。
 
-## 快速开始
+<img src="docs/media/idle.gif" width="192" alt="Dafeiyu · 大肥鱼"> <img src="docs/media/settings.png" width="510" alt="Aka settings · 桌宠与外观">
 
-### 方式一：下载 Windows 便携包（推荐）
-
-1. 从 [Releases](../../releases) 下载 `Aka-windows-x64.zip`，解压到可写的空目录（需系统已安装 Windows WebView2 Runtime，Windows 10/11 通常已内置）。
-2. 双击 `Aka.exe` 即可离线运行。
-3. 点击角色旁齿轮进入 **模型与连接**，填写完整的 Chat Completions 地址（例如 `https://api.example.com/v1/chat/completions`）、模型 ID 与 API Key，点击「保存并连接」。
-   - 明文 HTTP 仅允许回环地址（`127.0.0.1` / `localhost`）。
-   - 如不想保存凭据，可通过 `Start-Aka.ps1` 仅在本次会话临时注入。
-
-<details>
-<summary><strong>方式二：从源码编译与测试（Windows x64）</strong></summary>
-
-需准备 Windows x64、稳定版 Rust（含 MSVC C++ 生成工具与 Windows SDK）、Node.js 20+ 和 WebView2 Runtime。在仓库根目录用 PowerShell 运行：
-
-```powershell
-$ErrorActionPreference = 'Stop'
-$env:CARGO_TARGET_DIR = Join-Path $PWD 'target'
-$env:RUSTFLAGS = '-D warnings'
-foreach ($crate in 'aka-core','aka-pet') {
-    cargo test --locked --manifest-path "$crate/Cargo.toml"
-    if ($LASTEXITCODE) { throw $crate }
-    cargo build --locked --release --manifest-path "$crate/Cargo.toml"
-    if ($LASTEXITCODE) { throw $crate }
-}
-node --test "aka-core/tests/*.test.mjs" "aka-pet/tests/*.test.mjs"
-if ($LASTEXITCODE) { throw 'Node tests failed' }
-New-Item -ItemType Directory -Force target/portable | Out-Null
-Copy-Item target/release/aka-pet.exe target/portable/Aka.exe
-Copy-Item target/release/aka-core.exe,target/release/WebView2Loader.dll,aka-pet/Start-Aka.ps1 target/portable/
-Copy-Item LICENSE,THIRD_PARTY_LICENSES.md,README.md,README_zh.md target/portable/
-New-Item -ItemType Directory -Force target/portable/docs | Out-Null
-Copy-Item -Recurse -Force docs/releases target/portable/docs/
-Start-Process ./target/portable/Aka.exe
-```
-
-</details>
-
----
+[UECA Frontier 设计文档](docs/UECA-Frontier.md)包含研究方向。可核查的实现包括[认知状态](aka-core/src/mind.rs)、[自主选择](aka-core/src/life.rs)和[承诺](aka-core/src/commitments.rs)。集成其他外壳时可参考 [Rust](aka-core/hosts/rust.rs) 和 [Electron](aka-core/hosts/electron.cjs) 的标准输入输出接口。宿主负责权限和数据隔离，第三方素材需另行授权。
 
 ## 架构一览
+
+[源码构建和测试](CONTRIBUTING.md) · [社区规范](CODE_OF_CONDUCT.md) · 便携包只含发行文档，完整图文与源码链接请看 [GitHub](https://github.com/Along2333/aka/blob/main/README_zh.md)。
 
 - `aka-pet/`：Tauri 2 桌面外壳，负责角色渲染（内置 `web/dafeiyu.mjs` 及自定义 / Live2D 渲染）、桌面物理、对话气泡、设置面板、工具桥接与主动消息收件箱。
 - `aka-core/`：独立 Rust 子进程，通过标准输入输出与外壳交换 JSON，负责 SQLite 存储、记忆检索、代理工具循环与 UECA Frontier 状态机。

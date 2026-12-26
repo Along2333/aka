@@ -6,4 +6,14 @@
 - 日常搭话省去模型复审，带来源的分享继续核验。区分静默原因与请求失败。
 - 缩减后台上下文，修正预扣，调整新档案预算。增加前台超时重试与阶段诊断。
 
-[历史版本](docs/releases/)
+## Published packages · 已发布便携包（UTC）
+
+- [v0.6.1](https://github.com/Along2333/aka/releases/tag/v0.6.1) · 2026-12-25 · Chat preferences and routines · 聊天偏好与作息
+- [v0.6.0](https://github.com/Along2333/aka/releases/tag/v0.6.0) · 2026-12-24 · Multi-turn chat and background tasks · 多轮对话和后台任务
+- [v0.5.0](https://github.com/Along2333/aka/releases/tag/v0.5.0) · 2026-12-22 · Multi-step tasks and focus · 多步任务与专注
+- [v0.4.0](https://github.com/Along2333/aka/releases/tag/v0.4.0) · 2026-12-20 · Overnight sleep and recovery · 跨夜睡眠与恢复
+- [v0.3.0](https://github.com/Along2333/aka/releases/tag/v0.3.0) · 2026-12-19 · Companion growth and memory review · 陪伴成长与记忆核对
+- [v0.2.0](https://github.com/Along2333/aka/releases/tag/v0.2.0) · 2026-12-19 · Dafeiyu and taskbar roaming · 大肥鱼与任务栏漫步
+- [v0.1.0](https://github.com/Along2333/aka/releases/tag/v0.1.0) · 2026-12-19 · First Windows x64 portable build · 首版赤狐
+
+[历史版本说明](docs/releases/)
