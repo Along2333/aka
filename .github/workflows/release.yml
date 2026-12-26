@@ -74,10 +74,13 @@ jobs:
           Copy-Item -LiteralPath $loader -Destination dist/Aka/WebView2Loader.dll
           Copy-Item aka-pet/Start-Aka.ps1 dist/Aka/Start-Aka.ps1
           Copy-Item aka-pet/Recover-Memory.ps1 dist/Aka/Recover-Memory.ps1
-          Copy-Item LICENSE,THIRD_PARTY_LICENSES.md,README.md,README_zh.md dist/Aka/
+          Copy-Item LICENSE,THIRD_PARTY_LICENSES.md,README.md,README_zh.md,CHANGELOG.md dist/Aka/
           New-Item -ItemType Directory -Force dist/Aka/docs | Out-Null
           Copy-Item -Recurse docs/releases dist/Aka/docs/
+          node .github/verify-package.cjs dist/Aka
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Compress-Archive -Path dist/Aka/* -DestinationPath dist/Aka-windows-x64.zip -Force
+          Get-FileHash dist/Aka-windows-x64.zip -Algorithm SHA256 | Format-List
           $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path dist/Aka-windows-x64.zip).Path)
           try {
             foreach ($name in 'LICENSE', 'THIRD_PARTY_LICENSES.md') {

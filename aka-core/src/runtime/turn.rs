@@ -21,6 +21,11 @@ impl Runtime {
                 if let Ok(mut st)=Companion::load(&self.dialogues,&job.session,now){
                     let detail = match &result {
                         Err(code) if outcome == "failed" => trace.failure(code),
+                        Ok(v) if outcome=="silent" => match v["reason"].as_str() {
+                            Some(r @ ("rest"|"busy"|"recent"|"nothing_new"|"waiting"|"revisit"|"untrusted_web_read_only"|"read_only_content"|"unverified_source"|"no_relevant_update"|"source_removed"|"share_not_confirmed"|"use_verified_url"|"desktop_unavailable"|"idle_blocked"|"already_shared"|"evidence_review"|"invalid_after_tool"))=>r.to_owned(),
+                            _ if v["blockedByBoundary"]==true=>"boundary".into(),
+                            _=>"chosen".into(),
+                        },
                         _ => String::new(),
                     };
                     if result.is_ok() && st.wonder.as_ref().is_some_and(|q| q.at < at && q.due.is_none_or(|t| t<=at)) {
@@ -44,6 +49,16 @@ impl Runtime {
             }))?;
         }
         if matches!(job.source,Source::User) && result.is_err() {
+            if let Err(code) = &result {
+                if !matches!(*code,"cancelled"|"interrupted"|"paused"|"user_takeover") {
+                    if let Ok(now)=self.store.local_time(chrono::Utc::now()) {
+                        if let Ok(mut st)=Companion::load(&self.dialogues,&job.session,now) {
+                            st.record(now,"foreground_failure",&trace.failure(code));
+                            let _=st.save(&self.dialogues,&job.session);
+                        }
+                    }
+                }
+            }
             self.dialogues.finish_input(&job.session,&job.source_id)?;
         }
         result
@@ -280,6 +295,17 @@ impl Runtime {
             }
             data["commitments"]=crate::commitments::context(&self.dialogues,&context.visibility)?;
             data["commitments"]["desktop"]=self.observed.clone();
+            if let Some(ids) = history.turns.iter().rev()
+                .find(|turn| crate::conversation::visible(turn, &context.visibility))
+                .and_then(|turn| turn.task_ids.as_ref())
+            {
+                let tasks = &data["commitments"]["tasks"];
+                if ids.iter().all(|id| tasks.as_array().is_some_and(|rows|
+                    rows.iter().any(|row| row["id"].as_str() == Some(id.as_str()))))
+                {
+                    data["commitments"]["lastUserTurnTaskIds"] = json!(ids);
+                }
+            }
             if let Some(tasks)=data["commitments"]["tasks"].as_array_mut(){
                 for task in tasks {
                     task["processing"] = json!(self.reviews.iter().any(|r| task["id"] == r.plan.id));
@@ -304,7 +330,7 @@ impl Runtime {
         }
         data["personalActivity"]=crate::companion::activity(&data["frontier"],now_local,companion.available(now_local.timestamp()));
         data["learningAllowed"]=json!(companion.config.learning);
-        if companion.config.learning && job.session == "desktop" {
+        if !job.automatic && companion.config.learning && job.session == "desktop" {
             data["strategyEvidence"] = crate::commitments::strategies(&self.dialogues,
                 &context.visibility, &job.text, "", now_local.timestamp())?;
         }
@@ -314,6 +340,9 @@ impl Runtime {
         }
         if reflecting {
             data["backgroundPolicy"]=json!({"sharing":allow_share,"automatic":job.automatic});
+            if companion.last_chat > 0 {
+                data["backgroundPolicy"]["minutesSinceChat"]=json!((at-companion.last_chat).max(0)/60);
+            }
             data["shareSources"]=json!(crate::life::candidates(data,&seen,&context.visibility));
         }
         self.dialogues.enrich(&job.session,data,now_local,&context.visibility,self.permissions.browser)?;
@@ -326,9 +355,6 @@ impl Runtime {
         let relevance=if job.automatic{
             let rules=crate::outreach::Relevance::load(&self.dialogues,&job.session,&companion,&context.visibility,now_local)?;
             rules.rank(&mut data["shareSources"]);
-            if !allow_share || (!self.permissions.browser && data["shareSources"].as_array().is_none_or(Vec::is_empty)){
-                data["backgroundPolicy"]["sharing"]=json!(false);
-            }
             Some(rules)
         }else{None};
         let has_untrusted_post_share = data["shareSources"]
@@ -378,11 +404,14 @@ impl Runtime {
 
         let started = chrono::Utc::now().timestamp();
         let step_limit=if reflecting {agent::FOCUS_STEPS} else {agent::MAX_AGENT_STEPS};
+        let mut requested_tool=None::<String>;
+        let mut rounds=0;
         let mut nudges=0;
         let mut has_open_step=false;
         let mut diary_receipt=None;
         let mut agent_steps: usize = 0;
         let mut tool_limit_noticed = false;
+        let mut timeout_retried = false;
         let mut format_retries: usize = 0;
         let mut reply_contract: Option<Value> = None;
         let mut reads = 0;
@@ -494,6 +523,26 @@ impl Runtime {
             if can_plan && reply_contract.is_none() {
                 if let Some(tools)=&mut active_tools_owned {tools.push(crate::work::schema());}
             }
+            if reflecting && job.automatic {
+                rounds+=1;
+                if rounds>3 {return Err("tool_limit")}
+                if let Some(tools)=&mut active_tools_owned {
+                    if let Some(name)=requested_tool.take() {
+                        tools.retain(|t| t["function"]["name"]==name);
+                        if tools.is_empty(){return Err("invalid_reflection")}
+                    } else if rounds==1 {
+                        let mut names=Vec::new();
+                        tools.retain(|t| {
+                            let name=t["function"]["name"].as_str().unwrap_or_default();
+                            if name=="get_time"{return true}
+                            names.push(name.to_string()); false
+                        });
+                        if !names.is_empty(){
+                            extra_messages.push(json!({"role":"user","content":format!("如确实需要其他工具，返回 {{\"action\":\"tools\",\"name\":\"工具名\"}} 查看其参数。可选 {}",names.join(","))}));
+                        }
+                    } else {tools.clear()}
+                }
+            }
             let active_tools = if page.is_some() { None } else { active_tools_owned.as_deref() };
             let model_turn = {
                 let generation = model.generate(
@@ -519,11 +568,28 @@ impl Runtime {
                         send(json!({"v":VERSION,"id":job.id,"delta":std::mem::take(&mut held)}))
                     },
                 );
-                let response = self.wait_for_model(job, rx, timeout_at(job.deadline, generation)).await;
+                let retryable = matches!(job.source, Source::User) && !timeout_retried;
+                let until = if retryable {
+                    job.deadline.min(Instant::now() + Duration::from_secs(40))
+                } else { job.deadline };
+                let response = self.wait_for_model(job, rx, timeout_at(until, generation)).await;
                 match response {
                     Ok(Ok(Ok(turn))) => turn,
+                    Ok(Ok(Err("model_timeout"))) | Ok(Err(_))
+                        if retryable && !spoken && Instant::now() + Duration::from_secs(2) < job.deadline =>
+                    {
+                        timeout_retried = true;
+                        if let Ok(now) = self.store.local_time(chrono::Utc::now()) {
+                            if let Ok(mut st) = Companion::load(&self.dialogues, &job.session, now) {
+                                st.record(now, "foreground_retry", &trace.failure("model_timeout"));
+                                let _ = st.save(&self.dialogues, &job.session);
+                            }
+                        }
+                        self.wait_for_model(job, rx, tokio::time::sleep(Duration::from_millis(400))).await?;
+                        continue 'response;
+                    }
                     Ok(Ok(Err("invalid_model_response")))
-                        if !extra_messages.is_empty() && format_retries == 0 =>
+                        if !reflecting && !extra_messages.is_empty() && format_retries == 0 =>
                     {
                         format_retries += 1;
                         agent_steps = step_limit;
@@ -597,18 +663,16 @@ impl Runtime {
                         && job.resume_id.is_none() && job.archive_ids.is_empty() && !web_data
                         && calls.iter().any(|c| c.name == "commitment")
                         && calls.iter().any(|c| c.name != "commitment")
-                        && calls.iter().all(|c| matches!(c.name.as_str(),
-                            "commitment" | "work_plan" | "memory_search" | "workspace_catalog" |
-                            "history_search" | "get_time" | "activity_record" | "load_specialists"))
                     {
                         if repaired_group || agent_steps + 1 >= step_limit {
-                            break 'response "未能把资料查询和后台安排分开，这组任务没有保存。".into();
+                            break 'response "这组操作需要分开提交，本批没有执行。".into();
                         }
                         repaired_group = true;
                         extra_messages.push(assistant_message);
                         for call in &calls {
                             extra_messages.push(json!({"role":"tool","tool_call_id":call.id,
-                                "content":"No calls ran. Resubmit ONLY commitment create calls for all delegated goals together. Put future searches inside those steps. Omit required, reading and format on lookup."}));
+                                "content":json!({"ok":false,"executed":false,"error":"mixed_commitment_batch",
+                                    "instruction":"Nothing in this batch ran. Separate independent tools from commitments. For a private activity call commitment op self alone without quote. A current fact can accompany the final reply as JSON {\"reply\":\"...\",\"memory\":{\"summary\":\"...\",\"quote\":\"...\"}}. For delegated goals group only create calls with exact user quotes and put future searches inside their steps."}).to_string()}));
                         }
                         agent_steps += 1;
                         continue 'response;
@@ -638,14 +702,24 @@ impl Runtime {
                             return Err("invalid_task_source");
                         }
                         extra_messages.push(assistant_message);
+                        let mut records = Vec::new();
+                        let mut has_evidence = false;
                         for call in &calls {
                             let id = call.arguments["id"].as_str().unwrap_or_default();
-                            let content = match crate::commitments::activity_record(&self.dialogues, &context.visibility, id, now_local.offset()) {
-                                Ok(record) => json!({"ok":true,"record":record,"instruction":"Summarize verified progress naturally. Avoid raw logs."}),
+                            let content = match crate::commitments::activity_report(&self.dialogues, &context.visibility, id, now_local.offset()) {
+                                Ok((record, verified)) => {
+                                    has_evidence |= verified;
+                                    records.push(record.clone());
+                                    json!({"ok":true,"record":record})
+                                },
                                 Err("unknown_task") => json!({"ok":false,"error":"unknown_task"}),
                                 Err(e) => return Err(e),
                             };
                             extra_messages.push(json!({"role":"tool","tool_call_id":call.id,"content":content.to_string()}));
+                        }
+                        if has_evidence && records.len() == calls.len() {
+                            local_receipt = true;
+                            break 'response records.join("\n\n");
                         }
                         agent_steps += 1;
                         continue 'response;
@@ -726,7 +800,7 @@ impl Runtime {
                             extra_messages.push(json!({
                                 "role": "tool",
                                 "tool_call_id": calls[0].id,
-                                "content": json!({"ok": true, "alreadyScheduled": true, "instruction": "Already scheduled in this turn. Reply naturally to the user now."}).to_string()
+                                "content": json!({"ok": true, "pendingCommit": true, "instruction": "Already staged in this turn. Finish the reply to commit it."}).to_string()
                             }));
                             agent_steps += 1;
                             continue 'response;
@@ -754,9 +828,9 @@ impl Runtime {
                                         "tool_call_id": calls[0].id,
                                         "content": json!({
                                             "ok": true,
-                                            "saved": true,
-                                            "receipt": msg,
-                                            "instruction": "Your self-activity is scheduled. Reply naturally in your own voice without reciting the raw receipt template or calling commitment again."
+                                            "saved": false,
+                                            "pendingCommit": true,
+                                            "instruction": "Your activity passed validation. It will be saved with your final reply. Do not repeat the call."
                                         }).to_string()
                                     }));
                                     agent_steps += 1;
@@ -769,7 +843,9 @@ impl Runtime {
                                 local_receipt=false;
                                 agent_steps+=1;
                                 extra_messages.push(assistant_message);
-                                extra_messages.push(json!({"role":"tool","tool_call_id":calls[0].id,"content":json!({"error":e,"guidance":crate::model_text::REPAIR_TASK}).to_string()}));
+                                extra_messages.push(json!({"role":"tool","tool_call_id":calls[0].id,"content":json!({"error":e,"guidance":if e=="invalid_step_time" {
+                                    "Set startWhen now for immediate actions. For a held pose or move use durationSeconds only, omit at/until/when. A delayed start requires a wait or at; online waits for reconnection."
+                                } else { crate::model_text::REPAIR_TASK }}).to_string()}));
                                 continue 'response;
                             }
                             Err(e)=>break 'response format!("这次安排没有保存（{e}）。请确认目标、时间和允许的操作。")
@@ -1019,7 +1095,9 @@ impl Runtime {
                             self.dialogues.observe_post(&job.session,&receipt,now_local,&context.visibility);
                         }
                         if call.name=="browser_snapshot" {
-                            web_data=true;
+                            // Only the bridge can attest that no page was evaluated.
+                            web_data = receipt != json!({"ok":false,"error":"browser_not_open","noPage":true})
+                                || image.is_some();
                             let mut public=receipt.clone();
                             if let Some(obj)=public.as_object_mut(){obj.remove("article");}
                             output=public.to_string().chars().take(agent::MAX_TOOL_OUTPUT_CHARS).collect();
@@ -1130,6 +1208,16 @@ impl Runtime {
                 }
                 ModelTurn::Reply(reply) => reply,
             };
+            if job.automatic && reflecting && rounds==1 && !web_data && page.is_none() && agent_enabled {
+                if let Ok(choice)=serde_json::from_str::<Value>(&reply) {
+                    if choice["action"]=="tools" {
+                        requested_tool=Some(choice["name"].as_str().ok_or("invalid_reflection")?.to_owned());
+                        extra_messages.push(json!({"role":"assistant","content":reply}));
+                        extra_messages.push(json!({"role":"user","content":"按需使用所选工具，或直接作决定。"}));
+                        continue
+                    }
+                }
+            }
             let mut missing_work=false;
             if personal_available && page.is_none() && !web_data && reply.trim_start().starts_with('{') {
                 if let Ok(d)=serde_json::from_str::<Value>(&reply){
@@ -1139,49 +1227,27 @@ impl Runtime {
                     }
                 }
             }
+            let pending_draft = can_plan && !local_receipt && !spoken && !web_data
+                && pending_plan.is_none() && !reply.trim_start().starts_with('{')
+                && crate::model_text::unfinished(&reply);
+            if pending_draft && (nudges >= 2 || agent_steps >= step_limit) {
+                local_receipt = true;
+                break 'response "这一步还没有落实，也没有登记为后续安排。".into();
+            }
             if nudges<2 && agent_steps<step_limit && page.is_none() && !web_data && (!spoken || reflecting) && !local_receipt {
                 let decision=serde_json::from_str::<Value>(&reply).unwrap_or_default();
                 let repair=personal_available && decision["action"]=="plan" && decision["steps"].is_array()
                     && crate::commitments::repair_reason(&self.dialogues,&decision,&context.visibility,diary_receipt.is_some(),chrono::Utc::now().timestamp()).is_some();
-                let has_active_focus_work = reflecting && context.data.as_ref().is_some_and(|d| {
-                    d["frontier"]["projects"]
-                        .as_array()
-                        .is_some_and(|arr| arr.iter().any(|p| p["status"].as_str() == Some("active")))
-                        || d["frontier"]["seeds"]
-                            .as_array()
-                            .is_some_and(|arr| !arr.is_empty())
-                });
-                let boundary_blocked = context
-                    .data
-                    .as_ref()
-                    .is_some_and(|d| !d["frontier"]["proactiveBlockedNow"].is_null());
-                let sleepy = context
-                    .data
-                    .as_ref()
-                    .and_then(|d| d["frontier"]["affect"]["energy"].as_f64())
-                    .is_some_and(|e| e < 0.30);
-                let focus_nudge = reflecting && !decision["resumeAfterMinutes"].is_u64()
-                    && !personal_available
-                    && agent_enabled
-                    && agent_steps == 0
-                    && nudges == 0
-                    && has_active_focus_work
-                    && !boundary_blocked
-                    && !sleepy
-                    && reflection_decision(&reply).0.is_err();
                 let open_step_stall = !reflecting && agent_enabled && has_open_step
                     && agent_steps > 0 && job.archive_ids.is_empty() && job.resume_id.is_none()
                     && !reply.trim_start().starts_with('{')
                     && reply.trim().chars().count() < 96
                     && !reply.contains(['？', '?']);
-                let promised=!reflecting && agent_enabled && job.archive_ids.is_empty() && job.resume_id.is_none()
-                    && !reply.trim_start().starts_with('{') && (crate::model_text::unfinished(&reply) || open_step_stall);
-                if repair || promised || missing_work || focus_nudge {
+                let promised = pending_draft || open_step_stall;
+                if repair || promised || missing_work {
                     extra_messages.push(json!({"role":"assistant","content":reply}));
                     let nudge_text = if promised {
                         crate::model_text::FINISH
-                    } else if focus_nudge {
-                        crate::model_text::FOCUS_NUDGE
                     } else {
                         crate::model_text::REPAIR_ACTIVITY
                     };
@@ -1190,13 +1256,6 @@ impl Runtime {
                     agent_steps+=1;
                     continue;
                 }
-            }
-            if job.automatic && reflecting && format_retries==0 && agent_steps==0 && reflection_decision(&reply).0.is_err(){
-                format_retries+=1;
-                agent_steps=step_limit;
-                tool_limit_noticed=true;
-                extra_messages.push(json!({"role":"user","content":crate::model_text::REPAIR_DECISION}));
-                continue;
             }
             if web_data && !reflecting && reply.trim_start().starts_with('{'){
                 let value=serde_json::from_str::<Value>(&reply).map_err(|_|"read_only_content")?;
@@ -1215,6 +1274,7 @@ impl Runtime {
                         break crate::commitments::activity_record(&self.dialogues,&context.visibility,id,now_local.offset())?;
                     }
                     if let Some(args)=value.get("commitment"){
+                        if pending_plan.is_some() { return Err("invalid_task_source"); }
                         if job.session!="desktop" || !matches!(job.source,Source::User) || job.resume_id.is_some() || !job.archive_ids.is_empty() || web_data{return Err("invalid_task_source")}
                         local_receipt=true;
                         match crate::commitments::prepare(&self.dialogues,args,crate::notes::split_input(&job.text).1,&job.source_id,chrono::Utc::now().timestamp(),&context.visibility){
@@ -1295,12 +1355,12 @@ impl Runtime {
             let (parsed,minutes)=reflection_decision(&reply);
             // A future question waits for a normal turn without putting other interests on hold.
             if job.automatic && !web_data && page.is_none() && parsed.is_ok()
-                && !matches!(&parsed,Ok(Decision::Silent{wonder:Some(_)})) {
+                && !matches!(&parsed,Ok(Decision::Silent{wonder:Some(_),..})) {
                 self.resume_minutes=minutes;
             }
             let decision = match parsed {
                 Ok(d) => d,
-                Err(_) if agent_steps > 0 => Decision::Silent {wonder:None},
+                Err(_) if attempts.iter().any(|a| a["ok"] == true) => return Ok(json!({"action":"silent","reason":"invalid_after_tool"})),
                 Err(_) => return Err("invalid_reflection"),
             };
             if web_data && !matches!(decision, Decision::Share { .. } | Decision::Silent { .. }) {
@@ -1330,6 +1390,20 @@ impl Runtime {
                     let Some(item)=item else{return Ok(json!({"action":"silent","reason":"unverified_source"}))};
                     evidence=item.clone();
                     evidence["quote"]=json!(quote);
+                    // Only a cited claim can need attribution review. A quotation alone does
+                    // not establish who said it. Never send an ordinary Say through this gate.
+                    if !allow_share || !context.visibility.allows(&text) {
+                        return Ok(json!({"action":"silent","reason":"boundary","blockedByBoundary":true}));
+                    }
+                    {
+                        let stamp=now_local.to_rfc3339();
+                        let review=timeout_at(job.deadline,model.review_share(&text,&evidence,&stamp,meter.as_ref(),relevance.as_ref().map(|r|r.corrections.as_slice())));
+                        match self.wait_for_model(job,rx,review).await? {
+                            Ok(true) => (),
+                            Ok(false) => return Ok(json!({"action":"silent","reason":"evidence_review"})),
+                            Err(_) => return Err("model_timeout"),
+                        }
+                    }
                     Decision::Say{text}
                 }
                 other=>other,
@@ -1369,7 +1443,7 @@ impl Runtime {
                     flush_recent_actions(&mut self.store, &turn_traces, now_local);
                     return Ok(json!({"action":"grow","saved":result["saved"]}));
                 }
-                Decision::Silent { wonder } => {
+                Decision::Silent { wonder, reason } => {
                     if job.session=="desktop" && page.is_none() && !web_data && !has_untrusted_post_share {
                         if let Some(q)=wonder.as_deref().and_then(|s|crate::companion::Wonder::new(s,minutes,at,&context)) {
                             let mut state=Companion::load(&self.dialogues,&job.session,now_local)?;
@@ -1380,13 +1454,18 @@ impl Runtime {
                         }
                     }
                     flush_recent_actions(&mut self.store, &turn_traces, now_local);
-                    return Ok(json!({"action":"silent"}));
+                    let reason = match reason.as_deref() {
+                        Some(r @ ("rest"|"busy"|"recent"|"nothing_new"|"waiting")) => r,
+                        _ if wonder.is_some() => "revisit",
+                        _ => "chosen",
+                    };
+                    return Ok(json!({"action":"silent","reason":reason}));
                 }
                 Decision::Say { text } => {
                     let blocked = FrontierState::load(&self.store)?.1.proactive_blocked_at(now_local).is_some();
                     if !allow_share || !self.dialogues.policy()?.sharing || !context.visibility.allows(&text) || blocked {
                         flush_recent_actions(&mut self.store, &turn_traces, now_local);
-                        return Ok(json!({"action":"silent","blockedByBoundary":true}));
+                        return Ok(json!({"action":"silent","blockedByBoundary":true,"reason":"boundary"}));
                     }
                     if text.trim().is_empty() || text.len() > 4096 {
                         flush_recent_actions(&mut self.store, &turn_traces, now_local);
@@ -1400,16 +1479,13 @@ impl Runtime {
                         .any(|t| t.reply.trim() == text.trim())
                     {
                         flush_recent_actions(&mut self.store, &turn_traces, now_local);
-                        return Ok(json!({"action":"silent"}));
+                        return Ok(json!({"action":"silent","reason":"already_shared"}));
                     }
                     if let Some(rules)=&relevance{
-                        if evidence.is_null() || rules.blocked(&text) || crate::life::text_key(&text)==crate::life::text_key(evidence["excerpt"].as_str().unwrap_or("")) {
+                        if rules.blocked(&text) || evidence["excerpt"].as_str().is_some_and(|s| crate::life::text_key(&text)==crate::life::text_key(s)) {
                             return Ok(json!({"action":"silent","reason":"no_relevant_update"}));
                         }
                     }
-                    let stamp=now_local.to_rfc3339();
-                    let review=timeout_at(job.deadline,model.review_share(&text,&evidence,&stamp,meter.as_ref(),relevance.as_ref().map(|r|r.corrections.as_slice())));
-                    let approved=self.wait_for_model(job,rx,review).await?.unwrap_or(false);
                     self.controls(job,rx)?;
                     let current=self.dialogues.policy()?;
                     let now=self.store.local_time(chrono::Utc::now())?;
@@ -1417,7 +1493,7 @@ impl Runtime {
                         evidence["kind"]=="post" && (!self.permissions.browser || !self.dialogues.post_live(&job.session,&evidence,now,&context.visibility) || current.blocked(now)){
                         return Ok(json!({"action":"silent","reason":"source_removed"}))
                     }
-                    if !approved || !current.sharing || (job.automatic && (current.blocked(now)||current.session!=job.session))
+                    if !current.sharing || (job.automatic && (current.blocked(now)||current.session!=job.session))
                         || !current.pending(&self.dialogues)?.is_null()
                         || self.store.revision()?!=context.revision
                         || self.dialogues.load(&job.session)?.revision!=history.revision
@@ -1536,8 +1612,11 @@ impl Runtime {
         }
         history.messages.push(Message { id: format!("reply:{}",if reflecting{uuid::Uuid::new_v4().to_string()}else{job.source_id.clone()}), role: "assistant",
             ts: Some(self.store.local_time(chrono::Utc::now())?.to_rfc3339()), text: reply.clone(), images: 0 });
+        let receipts = (matches!(job.source, Source::User) && job.session == "desktop")
+            .then(|| pending_plan.iter().chain(batch.iter()).collect::<Vec<_>>());
         history.append(Turn {
             delivery_id: delivery.clone(),
+            task_ids: receipts.as_ref().map(|plans| plans.iter().map(|p| p.id.clone()).collect()),
             references,
             memory_id,
             source: job.source,
@@ -1545,6 +1624,10 @@ impl Runtime {
             reply: reply.clone(),
         });
         let mut response = json!({"session":job.session,"reply":reply});
+        if let Some(plans) = receipts {
+            response["taskReceipts"] = json!(plans.iter()
+                .map(|p| json!({"id":p.id,"state":p.state})).collect::<Vec<_>>());
+        }
         if let Some(receipt)=share {
             trace.stage = "enqueue";
             let Some(rev)=self.dialogues.reserve_share(&job.session,chrono::Utc::now().timestamp(),&receipt,(!job.automatic).then_some(&history))?
@@ -1555,7 +1638,7 @@ impl Runtime {
         } else if let Some(docs) = documents {
             let result =
                 self.store
-                    .commit(context.revision, docs, Some((&job.session, &history)))?;
+                    .commit_with_activity(context.revision, docs, Some((&job.session, &history)), pending_plan.as_ref())?;
             response["revision"] = result["sessionRevision"].clone();
             response["memory"] = json!({"id":job.source_id,"revision":result["revision"]});
             if job.stream {

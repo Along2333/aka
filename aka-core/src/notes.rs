@@ -215,6 +215,23 @@ impl Filter {
             .first()
             .is_some_and(|(phrase, _)| text.trim().to_lowercase() == *phrase)
     }
+    // A lone short token in a long question is weak evidence for unsolicited recall.
+    // Explicit searches still use the full index.
+    pub fn incidental(&self, index: &HashSet<String>) -> bool {
+        if self.dated() || self.desktop || self.phrases.len() != 1 {
+            return false;
+        }
+        let (phrase, keys) = &self.phrases[0];
+        if phrase.chars().count() < 10 || keys.len() < 5 {
+            return false;
+        }
+        let mut shared = keys.intersection(index);
+        shared.next().is_some_and(|key| {
+            (key.chars().count() <= 2 && !key.is_ascii()) || key.chars().all(|c| c.is_ascii_digit())
+        })
+            && shared.next().is_none()
+    }
+
     pub fn score(&self, text: &str, index: &HashSet<String>) -> usize {
         self.phrases
             .iter()

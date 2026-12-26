@@ -908,18 +908,23 @@ pub fn tool_definitions(
     }
 
     if !is_background{
-        tools.push(json!({"type":"function","function":{
-            "name":"commitment","description":"Schedule work to happen later, including any delayed lookup or check. Call this before doing the work. Persist a delegated goal or control an existing one. Batch independent create calls together. Start all now unless the user requested a delay. For analysis use think followed by tell with value $result. Never write prose in tell after think. Otherwise call alone. For op self omit quote. Otherwise quote the user exactly. Follow the step contract in the system instructions.",
-            "parameters":{"type":"object","additionalProperties":false,"required":["op"],"properties":{
-                "delivery":{"type":"string","enum":["report","save"],"description":"For research requests use report with lookup then think for delivery. Use save only for explicit collection without notification."},
-                "op":{"type":"string","enum":["create","self","replace","pause","resume","cancel","confirm"]},"quote":{"type":"string"},"goal":{"type":"string"},"id":{"type":"string"},"priority":{"type":"integer","minimum":0,"maximum":2},
-                "steps":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["kind"],"additionalProperties":false,"properties":{
+        let mut step_schema = json!({"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["kind"],"additionalProperties":false,"properties":{
                     "alternatives":{"type":"array","description":"Only lookup/history. Up to two alternate query strings from the current user message.","maxItems":2,"items":{"type":"string"}},
                     "flexible":{"type":"boolean","description":"Only set true when alternative sources have equal priority and the user allows reordering. Never change a prescribed order."},
                     "required":{"type":"array","description":"Only think. Exact strings the user requires in the final output. Never put $result here.","maxItems":8,"items":{"type":"string"}},
                     "format":{"type":"string","description":"Only think when JSON output was requested.","enum":["json"]},
                     "reading":{"type":"string","description":"Only think for an explicit subscription note term. Omit for document searches."},
-                    "kind":{"type":"string","enum":["wait","pose","move","lookup","history","think","tell","ask"]},"value":{"type":"string","description":"Required search term for lookup/history, instructions for think, and $result for delivering the analysis."},"at":{"type":"string","format":"date-time"},"until":{"type":"string","format":"date-time"},"durationSeconds":{"type":"integer","minimum":1,"description":"Relative wait or maintained pose/move. Omit until."},"when":{"type":"string","enum":["idle","awake","online"]}}}}
+                    "kind":{"type":"string","enum":["wait","pose","move","lookup","history","think","tell","ask"]},"value":{"type":"string","description":"Search term for lookup/history, instructions for think, $result to deliver analysis."},"at":{"type":"string","format":"date-time"},"until":{"type":"string","format":"date-time"},"durationSeconds":{"type":"integer","minimum":1,"description":"Relative wait or maintained pose/move. Omit until."},"when":{"type":"string","description":"Step condition. online waits for the NEXT connection.","enum":["idle","awake","online"]}}}});
+        let description = &mut step_schema["items"]["properties"]["value"]["description"];
+        *description = json!(format!("{} move: left, center, right. pose: {}.",
+            description.as_str().unwrap_or_default(), crate::commitments::POSES.join(", ")));
+        tools.push(json!({"type":"function","function":{
+            "name":"commitment","description":"Schedule work to happen later, including any delayed lookup or check. Call this before doing the work. Persist a delegated goal or control an existing one. Batch independent create calls together. Encode the start constraint in startWhen, never only in goal. For analysis use think followed by tell with value $result. Never write prose in tell after think. Otherwise call alone. For op self omit quote. Otherwise quote the user exactly. Follow the step contract in the system instructions.",
+            "parameters":{"type":"object","additionalProperties":false,"required":["op","startWhen"],"properties":{
+                "startWhen":{"type":"string","enum":["now","online","idle","awake","scheduled"],"description":"Choose separately for each goal. online = NEXT connection or restart, not this session. scheduled = a timed wait or at on step one. For controls use now."},
+                "delivery":{"type":"string","enum":["report","save"],"description":"For research requests use report with lookup then think for delivery. Use save only for explicit collection without notification."},
+                "op":{"type":"string","enum":["create","self","replace","pause","resume","cancel","confirm"]},"quote":{"type":"string"},"goal":{"type":"string","maxLength":180,"description":"Concise, distinct title. Required for self. If omitted on create, the verified user quote becomes the title."},"id":{"type":"string"},"priority":{"type":"integer","minimum":0,"maximum":2},
+                "steps":step_schema
             }}
         }}));
     }

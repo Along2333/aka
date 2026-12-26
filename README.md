@@ -2,7 +2,7 @@
 
 **A lightweight, local-first AI desktop companion built with Rust, Tauri, and SQLite.**
 
-[简体中文](README_zh.md) · [Releases](../../releases) · [v0.6.1 Release Notes](docs/releases/v0.6.1.md) · [UECA Frontier Architecture](docs/UECA-Frontier.md)
+[简体中文](README_zh.md) · [Releases](../../releases) · [v0.6.2 Release Notes](docs/releases/v0.6.2.md) · [UECA Frontier Architecture](docs/UECA-Frontier.md)
 
 ![Rust](https://img.shields.io/badge/Rust-Core-orange) ![Tauri 2](https://img.shields.io/badge/Tauri-2-blue) ![SQLite](https://img.shields.io/badge/SQLite-Local--First-003B57) ![Windows x64](https://img.shields.io/badge/Windows%20x64-Portable-0078D6) ![11 Languages](https://img.shields.io/badge/UI-11%20Languages-2ea44f)
 
@@ -112,7 +112,7 @@ Automatic reflection can schedule a follow-up across restarts. Due commitments m
 <summary><strong>Companionship, Growth, Evidence & Subscriptions</strong></summary>
 
 - **Preference & Evidence Audit**: Open **Companionship & growth** to review personal preferences, shared memories, projects, reading notes, and the past seven days. Explicit choices apply immediately; inferred interests, style, and habits require evidence from three different days. You can search quotes/contexts, withdraw individual sources, correct or forget nicknames/topics/experiences/jokes/habits/opinions (opinions stay separate from user quotes), and stop learning removed topics. Clearing chat removes associated preferences and shared memories while keeping separate memories and backups intact.
-- **Automatic Thinking & Proactive Pacing**: Uses a separate daily budget (15 requests and 250,000 tokens by default; estimated if the provider omits usage) and supports an optional background model on the same endpoint. Reflection and proactive sharing have separate controls; reviewing evidence before sharing can use one extra request. Adaptive mode delivers up to five spontaneous messages per day and backs off after unanswered messages. Quiet mode keeps scheduled alarms and direct chat active. Delivery is deduplicated across restarts.
+- **Automatic Thinking & Proactive Pacing**: Uses a separate daily budget (64 requests and 400,000 tokens by default; estimated if the provider omits usage) and supports an optional background model on the same endpoint. Reflection and proactive sharing have separate controls; casual speech skips review and cited messages require an evidence check. Adaptive mode delivers up to five spontaneous messages per day and backs off after unanswered messages. Quiet mode keeps scheduled alarms and direct chat active. Delivery is deduplicated across restarts.
 - **Private exploration** — Aka can follow an interest or stay silent without delaying the next scheduled reflection. Chat and reflection share recent contact, input idle time and elapsed time since a window switch. With browser permission, reflection can read public HTTPS text independently of subscriptions. Excerpts go to the configured model. A successful read closes tools for the turn. Page-based messages require a matching quote and are dropped if browser access is revoked.
 - **Public Web Subscriptions (Off by Default)**: Requires browser permission, automatic thinking, and explicit HTTPS URLs without query strings. Reads only public static text or the first feed entry (no sign-in, redirects, or scripts). Excerpts enter model requests when learning is enabled; disabling subscriptions clears subscription notes. Original sources can be labeled as `approved URL | publisher`; reposts do not count as independent support.
 

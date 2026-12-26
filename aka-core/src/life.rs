@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 
 const RETAIN_RECEIPTS: i64 = 256;
 const SHARE_TTL: i64 = 2 * 3600;
+const CHAT_TTL: i64 = 10 * 60;
 
 pub fn init_spans(db:&Connection)->rusqlite::Result<()>{
     db.execute_batch("CREATE TABLE IF NOT EXISTS life_span(
@@ -199,7 +200,7 @@ impl Dialogues {
             Ok(
                 if value["pending"] != true
                     || created > now
-                    || now.saturating_sub(created) >= SHARE_TTL
+                    || now.saturating_sub(created) >= if value["evidence"].is_null() { CHAT_TTL } else { SHARE_TTL }
                 {
                     Value::Null
                 } else {
@@ -226,7 +227,7 @@ impl Dialogues {
         let text = text_key(receipt["reply"].as_str().unwrap_or_default());
         // Only confirmed deliveries and manual shares participate in durable deduplication.
         db(tx.execute("DELETE FROM life_share WHERE session=?1 AND json_extract(body,'$.pending')=1 AND
-            (created<=?2 OR id=?3)", params![session,now-SHARE_TTL,self.policy()?.ack]))?;
+            (created<=?2 OR id=?3 OR (json_type(body,'$.evidence')='null' AND created<=?4))", params![session,now-SHARE_TTL,self.policy()?.ack,now-CHAT_TTL]))?;
         let added=db(tx.execute("INSERT INTO life_share(session,id,dedup,created,body)
             SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS(SELECT 1 FROM life_share WHERE session=?1 AND json_extract(body,'$.textKey')=?6)
             ON CONFLICT(dedup) DO NOTHING",params![session,id,dedup,now,receipt.to_string(),text]))?;
@@ -276,7 +277,7 @@ impl Dialogues {
             images: 0,
         });
         h.append(Turn {
-            delivery_id: None,
+            delivery_id: None, task_ids: None,
             references: serde_json::from_value(pending["references"].clone())
                 .map_err(|_| "invalid_share_receipt")?,
             memory_id: None,

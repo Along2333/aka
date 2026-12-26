@@ -19,6 +19,9 @@ pub enum Source {
 pub struct Turn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_id: Option<String>,
+    // None is legacy or outside desktop chat. An empty list means no task was committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -274,7 +277,7 @@ mod tests {
         let mut history = History::default();
         for i in 0..MAX_TURNS + 1 {
             history.append(Turn {
-                delivery_id: None,
+                delivery_id: None, task_ids: None,
                 memory_id: None,
                 references: vec![],
                 source: Source::User,
@@ -286,7 +289,7 @@ mod tests {
         assert_eq!(history.turns[0].text, "1");
         for _ in 0..5 {
             history.append(Turn {
-                delivery_id: None,
+                delivery_id: None, task_ids: None,
                 memory_id: None,
                 references: vec![],
                 source: Source::Desktop,

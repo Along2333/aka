@@ -190,23 +190,24 @@ test('a completed project remains available after restart until its verified res
   assert.ok(!savedContext(requests.at(-1)).shareSources.some(v=>v.id===projectId));
 });
 
-test('social and cited drafts require separate review, reject unsupported claims and fail closed',async t=>{
+test('social speech skips review while cited drafts fail closed on rejection or a mismatched key',async t=>{
   let action={action:'pursue',title:'摄影',progress:'比较不同光线',next:'构图'};
-  const decisions=[{verdict:'withhold'},{verdict:'withhold'},{verdict:'supported',sourceKey:'wrong'},{action:'say',text:'invalid'},{verdict:'social'}];
+  const decisions=[{verdict:'withhold'},{verdict:'supported',sourceKey:'wrong'}];
   const {open,requests,reviews}=await fixture(t,res=>answer(res,JSON.stringify(action)),()=>decisions.shift());
   const c=open();await think(c);
-  action={action:'say',text:'你昨天说要去月球'};
-  assert.equal((await think(c)).action,'silent');
+  action={action:'silent',reason:'rest'};
+  assert.equal((await think(c)).reason,'rest');
   const src=savedContext(requests.at(-1)).shareSources[0];
   action={action:'share',evidence:src.key,text:'你承诺给我买相机',quote:'光'};
   assert.equal((await think(c)).action,'silent');
-  assert.equal(reviews[1].source.speaker,'assistant');
-  assert.equal(reviews[1].source.excerpt,'比较不同光线');
-  assert.equal(reviews[1].source.quote,'光');
+  assert.equal(reviews[0].source.speaker,'assistant');
+  assert.equal(reviews[0].source.excerpt,'比较不同光线');
+  assert.equal(reviews[0].source.quote,'光');
   assert.equal((await think(c)).action,'silent');
+  assert.equal(reviews.length,2);
   action={action:'say',text:'你好呀'};
-  assert.equal((await think(c)).action,'silent');
   assert.equal((await think(c)).reply,action.text);
+  assert.equal(reviews.length,2);
   assert.deepEqual((await history(c)).turns.map(t=>t.reply),[action.text]);
 });
 

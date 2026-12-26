@@ -44,6 +44,13 @@ pub fn event(d: &Dialogues, kind: &str, now: i64) -> Result<()> {
     }
     db(tx.commit())
 }
+fn connection_seq(c: &Connection, schema: &str) -> Result<i64> {
+    db(c.query_row(
+        &format!("SELECT coalesce(max(seq),0) FROM {schema}.presence WHERE kind IN ('online','resumed')"),
+        [],
+        |r| r.get(0),
+    ))
+}
 pub fn presence(d: &Dialogues) -> Reply {
     let mut q = db(d.0.prepare(
         "SELECT seq,kind,at FROM presence WHERE kind!='pulse' ORDER BY seq DESC LIMIT 8",
@@ -117,6 +124,11 @@ fn bind_delivery(steps: &mut [Step], quote: &str) {
     }
 }
 
+pub(crate) const POSES: &[&str] = &[
+    "sleep", "stand", "browse-read", "ponder", "look", "jot-note",
+    "sip-tea", "write-diary", "browse-forum", "watch-video", "music-sway", "scroll-phone",
+];
+
 fn validate(steps: &[Step], now: i64) -> Result<()> {
     if steps.is_empty() || steps.len() > 16 {
         return Err("invalid_steps");
@@ -151,21 +163,7 @@ fn validate(steps: &[Step], now: i64) -> Result<()> {
         }
         earliest = earliest.max(at).max(end);
         let valid = match s.kind.as_str() {
-            "pose" => matches!(
-                s.value.as_str(),
-                "sleep"
-                    | "stand"
-                    | "browse-read"
-                    | "ponder"
-                    | "look"
-                    | "jot-note"
-                    | "sip-tea"
-                    | "write-diary"
-                    | "browse-forum"
-                    | "watch-video"
-                    | "music-sway"
-                    | "scroll-phone"
-            ),
+            "pose" => POSES.contains(&s.value.as_str()),
             "move" => matches!(s.value.as_str(), "left" | "center" | "right"),
             "wait" => at > 0 || s.duration.is_some() || !s.when.is_empty(),
             "lookup" | "think" | "tell" | "ask" | "history" => !s.value.trim().is_empty(),
@@ -242,19 +240,19 @@ impl Plan {
         matches!(self.state.as_str(), "ready" | "review" | "running")
     }
     pub fn save(&self, c: &Connection) -> Result<()> {
+        self.save_to(c, false)
+    }
+    pub(crate) fn save_to(&self, c: &Connection, attached: bool) -> Result<()> {
+        let schema = if attached { "recent" } else { "main" };
         let mut body = json!(self);
         if self.connection == 0 {
-            body["connection"] = json!(db(c.query_row(
-                "SELECT coalesce(max(seq),0) FROM presence WHERE kind IN ('online','resumed')",
-                [],
-                |r| r.get::<_, i64>(0)
-            ))?);
+            body["connection"] = json!(connection_seq(c, schema)?);
         }
         db(c.execute(
-            "INSERT OR REPLACE INTO commitments VALUES(?1,?2)",
+            &format!("INSERT OR REPLACE INTO {schema}.commitments VALUES(?1,?2)"),
             params![self.id, body.to_string()],
         ))?;
-        db(c.execute("DELETE FROM commitments WHERE id IN (SELECT id FROM commitments WHERE json_extract(body,'$.state') IN ('done','cancelled') ORDER BY rowid DESC LIMIT -1 OFFSET 24)",[]))?;
+        db(c.execute(&format!("DELETE FROM {schema}.commitments WHERE id IN (SELECT id FROM {schema}.commitments WHERE json_extract(body,'$.state') IN ('done','cancelled') ORDER BY rowid DESC LIMIT -1 OFFSET 24)"),[]))?;
         Ok(())
     }
     fn record(&mut self, t: i64, status: &str, detail: &str) {
@@ -329,6 +327,30 @@ impl Plan {
         }
         self.next = t + 5 * (1 << self.attempts);
     }
+    fn evidence_types(&self) -> Vec<&'static str> {
+        let mut kinds = Vec::new();
+        if self.diary_receipt.is_some() { kinds.push("writingReceipt"); }
+        for e in self.log.iter().rev().take_while(|e| e["status"] != "replace") {
+            let kind = match e["status"].as_str() {
+                Some("observed") => "desktopSample",
+                Some("verified") => {
+                    let Some(step) = e["step"].as_u64().and_then(|i| i.checked_sub(1))
+                        .and_then(|i| self.steps.get(i as usize)) else { continue };
+                    match step.kind.as_str() {
+                        "pose" | "move" => "desktopSample",
+                        "lookup" | "history" => "retrieval",
+                        "think" => "modelResult",
+                        "tell" => "windowReceipt",
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
+            if !kinds.contains(&kind) { kinds.push(kind); }
+        }
+        kinds
+    }
+
     fn summary(&self) -> Value {
         let evidence = self
             .log
@@ -369,7 +391,7 @@ impl Plan {
         let last = self
             .last_observed
             .or((self.last_seen > 0).then_some(self.last_seen));
-        json!({"diaryReceipt":self.diary_receipt,"writingRequested":self.steps.iter().any(|s|matches!(s.value.as_str(),"write-diary"|"jot-note")),"origin":if self.autonomous {"self"} else {"user"},"intentionId":self.intention,"createdAt":self.log.first().filter(|_|complete).map(|e|&e["at"]),"firstObservedAt":first,"lastObservedAt":last,"historyTruncated":!complete,"evidenceNewestFirst":evidence,"id":self.id,"goal":self.goal,"state":self.state,"next":self.next,"step":(self.index+1).min(self.steps.len()),"total":self.steps.len(),"remaining":self.steps.iter().skip(self.index).collect::<Vec<_>>(),"reason":self.reason,"last":self.log.last(),"result":self.result.chars().take(700).collect::<String>()})
+        json!({"verifiedEvidence":self.evidence_types(),"diaryReceipt":self.diary_receipt,"writingRequested":self.steps.iter().any(|s|matches!(s.value.as_str(),"write-diary"|"jot-note")),"origin":if self.autonomous {"self"} else {"user"},"intentionId":self.intention,"createdAt":self.log.first().filter(|_|complete).map(|e|&e["at"]),"firstObservedAt":first,"lastObservedAt":last,"historyTruncated":!complete,"evidenceNewestFirst":evidence,"id":self.id,"goal":self.goal,"state":self.state,"next":self.next,"step":(self.index+1).min(self.steps.len()),"total":self.steps.len(),"remaining":self.steps.iter().skip(self.index).collect::<Vec<_>>(),"reason":self.reason,"last":self.log.last(),"result":self.result.chars().take(700).collect::<String>()})
     }
 }
 fn all(d: &Dialogues) -> Result<Vec<Plan>> {
@@ -409,6 +431,12 @@ pub fn activity_record(
     id: &str,
     offset: &chrono::FixedOffset,
 ) -> Result<String> {
+    activity_report(d, v, id, offset).map(|(record, _)| record)
+}
+
+pub fn activity_report(
+    d: &Dialogues, v: &Visibility, id: &str, offset: &chrono::FixedOffset,
+) -> Result<(String, bool)> {
     let p = all(d)?
         .into_iter()
         .find(|p| p.id == id && p.visible(v))
@@ -425,7 +453,7 @@ pub fn activity_record(
         "我收到的安排是"
     };
     let state = match p.state.as_str() {
-        "done" => "全部步骤已核验",
+        "done" => "已执行完登记的步骤",
         "cancelled" => "已取消",
         "paused" => "已暂停",
         "review" => "待复查",
@@ -479,6 +507,8 @@ pub fn activity_record(
                     "pose" | "move" => format!("确认 {}", s.value),
                     "wait" => "等待条件已满足".into(),
                     "tell" => "窗口已显示消息".into(),
+                    "lookup" | "history" => "检索已取得匹配资料".into(),
+                    "think" => "模型已返回处理结果".into(),
                     _ => "步骤已核验".into(),
                 }
             }
@@ -504,8 +534,14 @@ pub fn activity_record(
     } else if p.autonomous {
         lines.push("这份安排没有关联的日记写入回执，其他独立记录需另行核对。".into());
     }
-    lines.push("姿态只表明当时的桌面动作，采样间隔内的情况无法确认。".to_owned());
-    Ok(lines.join("\n"))
+    let evidence = p.evidence_types();
+    if evidence.contains(&"desktopSample") {
+        lines.push("姿态只表明当时的桌面动作，采样间隔内的情况无法确认。".to_owned());
+        if !evidence.contains(&"retrieval") && !evidence.contains(&"writingReceipt") {
+            lines.push("这项记录只能核对动作，尚无资料读取或作品保存凭证。".into());
+        }
+    }
+    Ok((lines.join("\n"), !evidence.is_empty()))
 }
 
 pub fn repair_reason(d:&Dialogues, proposal:&Value, v:&Visibility, saved:bool, now:i64)->Option<&'static str>{
@@ -591,7 +627,20 @@ pub fn prepare(
         {
             return Err("task_limit");
         }
-        let goal = args["goal"].as_str().unwrap_or("").trim();
+        // A validated user excerpt can label a delegated task when the optional title is omitted.
+        let action_label;
+        let goal = match args.get("goal") {
+            None if autonomous => {
+                let steps = parse_steps(args["steps"].clone())?;
+                let action = steps.iter().find(|s| matches!(s.kind.as_str(), "move" | "pose"))
+                    .ok_or("unsupported_step")?;
+                action_label = format!("个人活动 · {}", action.value);
+                action_label.as_str()
+            }
+            None if !autonomous => quote,
+            Some(Value::String(title)) if !autonomous && title.trim().is_empty() => quote,
+            _ => args["goal"].as_str().unwrap_or("").trim(),
+        };
         if goal.is_empty()
             || goal.chars().count() > 180
             || plans.iter().any(|p| p.active() && p.goal == goal)
@@ -655,6 +704,21 @@ pub fn prepare(
             p.last_seen = 0;
         }
         let mut steps = parse_steps(args["steps"].clone())?;
+        // Older callers encode the gate directly on step one.
+        if let Some(start) = args.get("startWhen") {
+            let first = steps.first_mut().ok_or("invalid_steps")?;
+            let timed = first.at.is_some() || first.kind == "wait" && first.duration.is_some();
+            match start.as_str() {
+                Some("now") if first.when.is_empty() && !timed => {}
+                Some("scheduled") if timed => {}
+                Some(gate @ ("online" | "idle" | "awake"))
+                    if first.when.is_empty() || first.when == gate =>
+                {
+                    first.when = gate.to_owned();
+                }
+                _ => return Err("invalid_step_time"),
+            }
+        }
         for step in &mut steps {
             if step.kind == "think" && step.value.trim().is_empty() {
                 step.value.clone_from(&p.goal);
@@ -738,7 +802,15 @@ pub fn prepare(
         },
         p.goal,
         if matches!(op, "create" | "replace") {
-            format!("，共 {} 步", p.steps.len())
+            let first = &p.steps[0];
+            let gate = match first.when.as_str() {
+                "online" => "，等待下次上线",
+                "idle" => "，等待空闲",
+                "awake" => "，等待清醒",
+                _ if first.at.is_some() || first.kind == "wait" => "，按时等待",
+                _ => "，可立即开始",
+            };
+            format!("，共 {} 步{}", p.steps.len(), gate)
         } else {
             String::new()
         }
@@ -856,7 +928,7 @@ pub fn tick(d: &Dialogues, a: &Value, v: &Visibility, now: i64, intentions: &Val
     if plans.is_empty() {
         return Ok(json!({"release":a["holding"]}));
     }
-    let online = presence(d)?[0]["seq"].as_i64().unwrap_or(0);
+    let online = connection_seq(&d.0, "main")?;
     let mut out = json!({});
     if let Some(previous) = a["holding"].as_str() {
         if !plans
@@ -1083,8 +1155,26 @@ pub fn tick(d: &Dialogues, a: &Value, v: &Visibility, now: i64, intentions: &Val
                 if s.kind == "move" && a["moving"] == true {
                     continue;
                 }
-                let value = if s.kind == "tell" && s.value == "$result" {
-                    p.result.clone()
+                let mut value = if s.kind == "tell" && s.value == "$result" {
+                    if p.result.is_empty() && p.steps[..p.index].iter()
+                        .all(|step| matches!(step.kind.as_str(), "pose" | "move" | "wait")) {
+                        // A body-only plan has no model draft. Report verified samples only.
+                        let mut samples = Vec::new();
+                        for event in p.log.iter().rev().take_while(|e| e["status"] != "replace") {
+                            if event["status"] != "verified" { continue; }
+                            let Some(i) = event["step"].as_u64().and_then(|n| n.checked_sub(1)) else { continue };
+                            let Some(step) = p.steps[..p.index].get(i as usize) else { continue };
+                            if matches!(step.kind.as_str(), "pose" | "move") {
+                                samples.push(format!("第{}步 {}", i + 1, step.value));
+                            }
+                        }
+                        samples.reverse();
+                        if samples.is_empty() { String::new() } else {
+                            format!("桌面已确认的动作有{}。只能核对动作，不能据此确认其他成果。", samples.join("、"))
+                        }
+                    } else {
+                        p.result.clone()
+                    }
                 } else {
                     s.value.clone()
                 };
@@ -1092,6 +1182,12 @@ pub fn tick(d: &Dialogues, a: &Value, v: &Visibility, now: i64, intentions: &Val
                     p.stop(now, "blocked", "没有可展示的结果");
                     p.save(&d.0)?;
                     continue;
+                }
+                if s.kind == "tell" && !p.steps[..p.index].iter().any(|step| step.format == "json") {
+                    if let Some(limit) = p.sample_limit() {
+                        value.push('\n');
+                        value.push_str(&limit);
+                    }
                 }
                 p.token = uuid::Uuid::new_v4().to_string();
                 p.state = "running".into();
@@ -1138,7 +1234,7 @@ pub fn tick(d: &Dialogues, a: &Value, v: &Visibility, now: i64, intentions: &Val
 }
 pub fn candidates(d: &Dialogues, now: i64, observation: &Value, running: &[&str]) -> Result<Vec<Plan>> {
     let mut rows = all(d)?;
-    let online = presence(d)?[0]["seq"].as_i64().unwrap_or(0);
+    let online = connection_seq(&d.0, "main")?;
     rows.retain(|p| {
         !running.contains(&p.id.as_str())
             && due(p, observation, now, online)
@@ -1305,8 +1401,23 @@ pub fn current(d: &Dialogues, p: &Plan) -> Result<bool> {
         .any(|q| q.id == p.id && q.revision == p.revision && q.active()))
 }
 impl Plan {
+    fn sample_limit(&self) -> Option<String> {
+        let events = self.log.iter().rev().take_while(|e| e["status"] != "replace");
+        if let Some(event) = events.clone().find(|e| e["status"] == "interrupted") {
+            Some(format!("第{}步采样曾中断，只能确认采样时的状态。", event["step"]))
+        } else if let Some(event) = events.clone().find(|e| e["status"] == "lost") {
+            Some(format!("第{}步动作曾偏离目标，无法确认全程保持。", event["step"]))
+        } else if self.revision as usize > self.log.len() && self.evidence_types().contains(&"desktopSample") {
+            Some("早期采样记录不完整，无法确认动作全程持续。".into())
+        } else {
+            None
+        }
+    }
+
     pub fn prompt(&self) -> Value {
-        json!({"goal":self.goal,"instruction":self.quote,"current":self.steps[self.index],"remaining":&self.steps[self.index..],"observations":self.log,"result":self.result,"failure":self.reason,"recovery":self.state=="review"})
+        json!({"goal":self.goal,"instruction":self.quote,"current":self.steps[self.index],"remaining":&self.steps[self.index..],
+            "observations":self.log,"verifiedEvidence":self.evidence_types(),"sampleLimit":self.sample_limit(),
+            "result":self.result,"failure":self.reason,"recovery":self.state=="review"})
     }
     pub fn evaluate(&mut self, answer: Value, now: i64) -> Result<()> {
         let result = answer["result"]
@@ -1441,7 +1552,15 @@ impl Plan {
         if self.state == "review" {
             self.attempts += 1;
             if self.attempts >= 3 {
-                self.stop(t, "blocked", why)
+                let missing = self.log.iter().rev()
+                    .find(|e| e["status"] != "review")
+                    .is_some_and(|e| e["step"] == self.index + 1 && e["status"] == "miss");
+                let reason = if missing {
+                    "这次检索没有找到可核对的内容，复查也没能完成。能提供原文或更具体的查找线索吗？"
+                } else {
+                    why
+                };
+                self.stop(t, "blocked", reason)
             } else {
                 self.stop(t, "review", why);
                 self.next = t + 30;
@@ -1868,6 +1987,103 @@ mod tests {
         assert_eq!(read(&d).state, "paused");
         assert_eq!(context(&d, &v).unwrap()["tasks"], json!([]));
     }
+    #[test]
+    fn exhausted_review_requests_source_only_after_a_confirmed_miss() {
+        for missed in [false, true] {
+            let (_, mut p) = setup(json!([{"kind":"lookup","value":"draft"},{"kind":"think","value":"check"}]));
+            if missed {
+                p.searched(T, 0, false);
+            }
+            p.stop(T, "review", "review");
+            for i in 1..=3 {
+                p.problem(T + i * 30, "failed");
+            }
+            assert_eq!(p.state, "blocked");
+            assert_eq!(p.reason.contains("提供原文"), missed);
+            assert!(p.result.is_empty());
+        }
+    }
+    #[test]
+    fn personal_action_without_a_title_keeps_its_origin_and_validation() {
+        let d = Dialogues(Connection::open_in_memory().unwrap());
+        init(&d.0).unwrap();
+        let plan = |value| prepare(&d, &json!({"op":"self","startWhen":"now",
+            "steps":[{"kind":"pose","value":value,"durationSeconds":30}]}),
+            "", "1", T, &Visibility::default());
+        let (p, _) = plan("ponder").unwrap();
+        assert!(p.autonomous && p.quote.is_empty() && p.goal.contains("ponder"));
+        assert!(matches!(plan("not-a-pose"), Err("unsupported_step")));
+    }
+
+    #[test]
+    fn verified_actions_can_be_delivered_without_a_model_draft() {
+        let (d, mut p) = setup(json!([{"kind":"move","value":"left"},
+            {"kind":"tell","value":"$result"}]));
+        p.record(T+1, "interrupted", "");
+        p.advance(T+2, "left");
+        p.save(&d.0).unwrap();
+        let out = pulse(&d, &json!({"available":true}), &Visibility::default(), T+3).unwrap();
+        let text = out["action"]["value"].as_str().unwrap();
+        assert!(text.contains("left") && text.contains("采样曾中断") && text.contains("只能核对动作"));
+    }
+    #[test]
+    fn interrupted_samples_reach_review_and_delivery() {
+        let (d, mut p) = setup(json!([{"kind":"pose","value":"look","durationSeconds":15},
+            {"kind":"think","value":"report"},{"kind":"tell","value":"$result"}]));
+        p.record(T+1, "observed", "look");
+        p.record(T+5, "interrupted", "");
+        p.advance(T+16, "look");
+        assert_eq!(p.prompt()["verifiedEvidence"], json!(["desktopSample"]));
+        assert!(p.prompt()["sampleLimit"].is_string());
+        p.evaluate(json!({"decision":"continue","result":"已核对姿态"}), T+17).unwrap();
+        p.save(&d.0).unwrap();
+        let out = pulse(&d, &json!({"available":true}), &Visibility::default(), T+18).unwrap();
+        let text = out["action"]["value"].as_str().unwrap();
+        assert!(text.contains("已核对姿态") && text.contains("采样曾中断"));
+    }
+    #[test]
+    fn untitled_delegation_keeps_its_quote_and_waits_across_days() {
+        let d = Dialogues(Connection::open_in_memory().unwrap());
+        init(&d.0).unwrap();
+        event(&d, "online", T).unwrap();
+        let args = json!({"op":"create","quote":"later","startWhen":"online",
+            "steps":[{"kind":"move","value":"left"}]});
+        let v = Visibility::default();
+        assert!(prepare(&d, &args, "other", "1", T, &v).is_err());
+        let (p, _) = prepare(&d, &args, "later", "1", T, &v).unwrap();
+        assert_eq!(p.goal, "later");
+        p.save(&d.0).unwrap();
+        let a = json!({"available":true,"awake":true,"move":"right"});
+        for elapsed in (60..86400).step_by(60) {
+            event(&d, "pulse", T + elapsed).unwrap();
+        }
+        assert!(pulse(&d, &a, &v, T + 86400).unwrap()["action"].is_null());
+        event(&d, "offline", T + 86400).unwrap();
+        assert!(pulse(&d, &a, &v, T + 86400).unwrap()["action"].is_null());
+        event(&d, "online", T+86401).unwrap();
+        assert_eq!(pulse(&d, &a, &v, T+86402).unwrap()["action"]["value"], "left");
+    }
+    #[test]
+    fn declared_start_gates_background_work() {
+        let d = Dialogues(Connection::open_in_memory().unwrap());
+        init(&d.0).unwrap();
+        event(&d, "online", T).unwrap();
+        let mut args = json!({"op":"create","quote":"draft","goal":"draft","startWhen":"online",
+            "steps":[{"kind":"lookup","value":"draft"},{"kind":"think","value":"draft"}]});
+        let plan = |a: &Value| prepare(&d, a, "draft", "1", T, &Visibility::default());
+        let (p, receipt) = plan(&args).unwrap();
+        assert!(receipt.contains("等待下次上线"));
+        args["startWhen"] = json!("scheduled");
+        assert!(plan(&args).is_err());
+        args["startWhen"] = json!("now");
+        args["steps"][0]["when"] = json!("idle");
+        assert!(plan(&args).is_err());
+        p.save(&d.0).unwrap();
+        assert!(candidates(&d, T + 5, &json!({}), &[]).unwrap().is_empty());
+        event(&d, "online", T + 6).unwrap();
+        assert_eq!(candidates(&d, T + 6, &json!({}), &[]).unwrap().len(), 1);
+    }
+
     #[test]
     fn next_connection_is_an_event_even_in_the_same_second() {
         let (d, _) = setup(json!([{"kind":"wait","when":"online"}]));

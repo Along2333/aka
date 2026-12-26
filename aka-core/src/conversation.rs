@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 
-fn visible(turn: &Turn, v: &Visibility) -> bool {
+pub(crate) fn visible(turn: &Turn, v: &Visibility) -> bool {
     matches!(turn.source, Source::User)
         && turn.references.iter().all(|id| v.active.contains(id))
         && turn.memory_id.as_ref().is_none_or(|id| v.active.contains(id))
@@ -82,6 +82,11 @@ fn library() -> &'static Library {
     static BANK: std::sync::OnceLock<Library> = std::sync::OnceLock::new();
     BANK.get_or_init(|| serde_json::from_str(include_str!("voice-examples.json"))
         .expect("invalid bundled voice examples"))
+}
+
+pub fn background_voice() -> String {
+    let bank = library();
+    format!("\n{} {}\n", bank.perspective, bank.delivery)
 }
 
 pub fn perspective() -> String {
@@ -401,7 +406,7 @@ mod tests {
     fn sample() -> History {
         let mut h = History::default();
         for (question, reply) in [("one","[sad] Hmm?"),("two","[calm] Okay."),("three","[joy] Hmm!")] {
-            h.append(Turn { delivery_id:None, memory_id:None, references:vec![],
+            h.append(Turn { delivery_id: None, task_ids: None, memory_id:None, references:vec![],
                 source:Source::User, text:question.into(), reply:reply.into() });
         }
         h
@@ -449,7 +454,7 @@ mod tests {
         let long_a = "本质上这确实是一个权衡，换个角度看：1. 边界要清楚；2. 也要留出灵活空间。";
         for _ in 0..4 {
             h.append(Turn {
-                delivery_id: None,
+                delivery_id: None, task_ids: None,
                 memory_id: None,
                 references: vec![],
                 source: Source::User,

@@ -83,7 +83,7 @@ test('self-chosen questions survive unrelated chat, restart and failure; only re
   },(_,__,messages)=>{
     const {source}=JSON.parse(messages[1].content);
     assert.equal(source.kind,'observation');
-    return {verdict:'supported',sourceKey:source.key,worthwhile:true};
+    return {verdict:'supported',sourceKey:source.key};
   });
   assert.ok(second.result?.deliveryId,JSON.stringify(second));
   assert.equal(saved(),undefined);
@@ -92,7 +92,9 @@ test('self-chosen questions survive unrelated chat, restart and failure; only re
   await call('inbox',{ack:item.id});
   assert.equal(await call('inbox'),null);
   const personal='明天还想画那把折扇吗？';
-  await wake(false,ctx=>{assert.equal(ctx.runtimeObservations.earlierQuestion,undefined);return {action:'silent',wonder:personal,resumeAfterMinutes:120}});
+  const waiting=await wake(false,ctx=>{assert.equal(ctx.runtimeObservations.earlierQuestion,undefined);return {action:'silent',reason:'waiting',wonder:personal,resumeAfterMinutes:120}});
+  assert.equal(waiting.result.reason,'waiting');
+  assert.equal(db(d=>JSON.parse(d.prepare("SELECT body FROM companion WHERE session='desktop'").get().body).log.find(e=>e.kind==='silent').detail),'waiting');
   assert.equal(saved().due-saved().at,7200);
   await wake(true,ctx=>{assert.equal(ctx.runtimeObservations.earlierQuestion.question,personal);return {action:'silent',wonder:'先试试素色呢？',resumeAfterMinutes:30}});
   assert.equal(saved().question,'先试试素色呢？');

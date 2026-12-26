@@ -74,7 +74,7 @@ pub enum Action {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Decision {
     Grow { change: crate::growth::Change },
-    Silent { wonder: Option<String> },
+    Silent { wonder: Option<String>, reason: Option<String> },
     Say { text: String },
     Share { text: String, evidence: String, quote: String },
     Pursue { id: Option<String>, title: String, progress: String, next: String, status: Option<String> },
@@ -522,7 +522,7 @@ impl Mind {
         entry.documents(origin, &self.files, &ctx.history_hits)
     }
 
-    fn recall(&self, filter: &Filter, now: LocalTime, view: &Visibility) -> Vec<Value> {
+    fn recall(&self, filter: &Filter, now: LocalTime, view: &Visibility, automatic: bool) -> Vec<Value> {
         if !matches!(filter.scope, Scope::All | Scope::Events | Scope::Desktop) {
             return vec![];
         }
@@ -544,7 +544,7 @@ impl Mind {
                         DateTime::from_timestamp_millis(f.occurred)
                             .map(|d| d.with_timezone(now.offset()))
                     });
-                if !filter.contains(when.map(|d| d.date_naive())) {
+                if (automatic && filter.incidental(&f.terms)) || !filter.contains(when.map(|d| d.date_naive())) {
                     return None;
                 }
                 let score = filter.score(&f.summary.to_lowercase(), &f.terms);
@@ -580,7 +580,7 @@ impl Mind {
             Lookup::Search(search) => {
                 let filter = Filter::new(&search, now)?;
                 Ok(
-                    json!({"memories":self.recall(&filter,now,&view),"notes":self.notes.search(&filter,now.timestamp_millis(),&view)}),
+                    json!({"memories":self.recall(&filter,now,&view,false),"notes":self.notes.search(&filter,now.timestamp_millis(),&view)}),
                 )
             }
             Lookup::Read { path, line, part } => {
@@ -661,7 +661,7 @@ impl Mind {
             now,
         )?;
         let visibility = self.visible(now.timestamp_millis());
-        let facts = self.recall(&filter, now, &visibility);
+        let facts = self.recall(&filter, now, &visibility, true);
         let notes = self
             .notes
             .search(&filter, now.timestamp_millis(), &visibility);

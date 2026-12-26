@@ -333,6 +333,17 @@ pub struct Meter {
     pub session: String,
     pub now: LocalTime,
 }
+// Local reservation only. Provider total_tokens supersedes it on settlement.
+pub fn estimate(text:&str)->u64 {
+    text.chars().map(|c| if c.is_ascii(){1u64}else if c.len_utf16()==1{3}else{8}).sum::<u64>().div_ceil(2)
+}
+
+#[test]
+fn chinese_reservations_are_not_utf8_bytes(){
+    assert_eq!(estimate("今天好吗"),6);
+    assert_eq!(estimate("abcd"),2);
+}
+
 impl Meter {
     fn db(&self) -> Result<Dialogues, &'static str> {
         Ok(Dialogues(
@@ -350,7 +361,16 @@ impl Meter {
             payload["model"] = json!(st.config.model)
         }
         payload["max_tokens"] = json!(output);
-        let cost = payload.to_string().len() as u64 + output;
+        // Keep the conservative context guard separate from the provisional bill.
+        // Provider usage replaces this estimate in settle.
+        let wire = payload.to_string();
+        let units: u64 = wire.chars().map(|c| match c {
+            c if c.is_ascii_alphanumeric() || c == ' ' => 1,
+            c if c.is_ascii() => 2,
+            c if c.len_utf16() == 1 => 3,
+            _ => 9,
+        }).sum();
+        let cost = units.div_ceil(3).saturating_add(output);
         if st.calls >= st.config.calls || st.tokens.saturating_add(cost) > st.config.tokens {
             return Err("background_budget");
         }

@@ -72,7 +72,7 @@ test('scheduled reflection records only bounded failure metadata', {timeout:9000
       const {detail}=db.prepare("SELECT json_extract(e.value,'$.detail') detail FROM companion c,json_each(c.body,'$.log') e WHERE c.session='desktop' AND json_extract(e.value,'$.kind')=? LIMIT 1").get(outcome);
       assert.equal(calls.get(name),expected?.[4]??1,name);
       assert.ok(!detail.includes(marker));
-      if(!expected) return assert.equal(detail,'');
+      if(!expected) return assert.equal(detail,name==='silent'?'chosen':'');
       const [stage,error,http,finish,requests=1]=expected;
       assert.deepEqual(JSON.parse(detail),{stage,error,http,finish,requests},name);
     } finally { db.close() }

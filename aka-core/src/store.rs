@@ -233,6 +233,16 @@ impl Store {
         documents: Vec<Document>,
         turn: Option<(&str, &crate::dialogue::History)>,
     ) -> Result<Value, &'static str> {
+        self.commit_with_activity(expected, documents, turn, None)
+    }
+
+    pub fn commit_with_activity(
+        &mut self,
+        expected: i64,
+        documents: Vec<Document>,
+        turn: Option<(&str, &crate::dialogue::History)>,
+        activity: Option<&crate::commitments::Plan>,
+    ) -> Result<Value, &'static str> {
         let mut keys = HashSet::new();
         if documents.is_empty()
             || documents
@@ -258,6 +268,9 @@ impl Store {
         let session_revision = turn
             .map(|(session, history)| crate::dialogue::save(&tx, session, history, true))
             .transpose()?;
+        if let Some(plan) = activity {
+            plan.save_to(&tx, true)?;
+        }
         db(tx.commit())?;
         let mut result = json!({"revision":expected+1,"written":documents.len()});
         if let Some(rev) = session_revision {

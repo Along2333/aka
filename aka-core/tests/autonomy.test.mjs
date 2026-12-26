@@ -28,7 +28,7 @@ test('A11 automatic speech awaits acknowledgement across restart and foreground 
         assert.equal(draft.proposal,'现在要一起选游记照片吗？');
         assert.equal(draft.source.kind,'intention');
         res.setHeader('Content-Type','application/json');
-        res.end(JSON.stringify({choices:[{message:{role:'assistant',content:JSON.stringify({verdict:'supported',sourceKey:draft.source.key,worthwhile:model!=='withheld'})},finish_reason:'stop'}]}));
+        res.end(JSON.stringify({choices:[{message:{role:'assistant',content:JSON.stringify(model==='withheld'?{verdict:'withhold'}:{verdict:'supported',sourceKey:draft.source.key})},finish_reason:'stop'}]}));
         return;
       }
       requests.push(model);
@@ -98,7 +98,10 @@ test('A11 automatic speech awaits acknowledgement across restart and foreground 
       assert.equal(held.next.read,0);
       assert.equal(held.lastStep,null);
     }
-    for(const [name,c] of [['empty',empty],['withheld',withheld]]){
+    const greeting=await extraResults.get('empty').promise;
+    assert.equal(greeting.action,'say');
+    assert.equal((await empty.call({op:'inbox'})).reply,'早上好');
+    for(const [name,c] of [['withheld',withheld]]){
       assert.equal((await extraResults.get(name).promise).action,'silent');
       const {policy}=await c.call({op:'runtime'});
       assert.ok(policy.revisit<=Math.floor(Date.now()/1000)+policy.seconds+20);
@@ -139,7 +142,7 @@ test('A11 automatic speech awaits acknowledgement across restart and foreground 
     assert.deepEqual(requests.sort(),['corrected','empty','interrupted','interrupted','private','speaker','withheld']);
   });
 
-test('focus repairs a malformed decision but accepts explicit silence without a second request',
+test('focus distinguishes invalid output from silence and resumes project work on the next wake',
   { timeout: 60000 }, async t => {
     const base = join(import.meta.dirname, '../../scratch');
     mkdirSync(base, { recursive: true });
@@ -164,7 +167,7 @@ test('focus repairs a malformed decision but accepts explicit silence without a 
       if (model === 'nudge_then_work') {
         if (count === 1) return finish('invalid decision');
         if (count === 2) {
-          assert.match(messages.at(-1).content, /active project or curiosity seed/i);
+
           return finish(null, [{
             type: 'function',
             id: 'call_p1',
@@ -174,7 +177,7 @@ test('focus repairs a malformed decision but accepts explicit silence without a 
                 id: seededId,
                 title: '整理资料',
                 status: 'active',
-                progress_note: '已在 Focus Nudge 后推进步骤',
+                progress_note: '再次唤醒后推进步骤',
                 next_step: '完成总结',
               }),
             },
@@ -221,6 +224,8 @@ test('focus repairs a malformed decision but accepts explicit silence without a 
     await seederA.close();
 
     const workerA = openWithAgent(dirA, 'nudge_then_work');
+    await assert.rejects(workerA.call({op:'think',session:'desktop'}),/invalid_reflection/);
+    assert.equal(seen.get('nudge_then_work'),1);
     const resA = await workerA.call({ op: 'think', session: 'desktop' });
     assert.equal(resA.action, 'silent');
     assert.equal(seen.get('nudge_then_work'), 3);

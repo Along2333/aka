@@ -30,8 +30,8 @@ impl Default for Config {
             prefer_topics:vec![],
             avoid_topics:vec![],
             learning: true,
-            calls: 15,
-            tokens: 250000,
+            calls: 64,
+            tokens: 400000,
             model: String::new(),
             urls: vec![],
             publishers:vec![],
@@ -963,6 +963,7 @@ mod tests {
         let mut st = State::default();
         let mut v = Visibility::default();
         let t = now();
+        // Self taste stays labeled owner=self with stance.
         let taste_a = json!({"action":"explicit","kind":"taste","stance":"differ","topic":"debate","scene":"讨论","quote":"我觉得效率最重要","value":"I care more about practical friction than raw speed"});
         let taste_m = json!({"id":"aka:t1","text":"我觉得效率最重要"});
         st.learn(&taste_a, &taste_m, &v, t).unwrap();
@@ -970,6 +971,7 @@ mod tests {
         assert_eq!(ctx[0]["owner"], "self");
         assert_eq!(ctx[0]["stance"], "differ");
 
+        // Inferred preference activates at 3 days, decays on 1 counterexample, and recovers if counter is withdrawn.
         for day in 0..3 {
             let (a, m) = sample(day);
             st.learn(&a, &m, &v, t + chrono::Duration::days(day)).unwrap();
@@ -983,6 +985,7 @@ mod tests {
         v.hidden_messages.insert("aka:cnt1".into());
         assert_eq!(st.visible(&v).iter().find(|r| r["topic"] == "length").unwrap()["active"], true);
 
+        // Explicit preference stays active on counterexamples but gets marked contested at 2+.
         let exp_a = json!({"action":"explicit","kind":"style","topic":"tone","quote":"轻一点","value":"soft"});
         let exp_m = json!({"id":"aka:e1","text":"说话轻一点"});
         st.learn(&exp_a, &exp_m, &v, t).unwrap();

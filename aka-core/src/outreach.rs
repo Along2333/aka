@@ -158,8 +158,8 @@ impl Relevance {
         let overlap = crate::mind::terms(text).intersection(&self.recent).count();
         let shared = matches!(e["kind"].as_str(), Some("intention" | "topic"));
         let post = e["kind"] == "post";
-        let observed = e["kind"] == "observation" && e["id"].is_string();
-        if !shared && !post && !observed && topic.is_none() && overlap < 2 {
+        let personal = matches!(e["kind"].as_str(), Some("project" | "discovery" | "observation")) && e["id"].is_string();
+        if !shared && !post && !personal && topic.is_none() && overlap < 2 {
             return None;
         }
         let bucket = text_key(topic.map(String::as_str).unwrap_or(e["key"].as_str()?));
@@ -193,7 +193,7 @@ impl Relevance {
             && last_chat < at
             && pending["preferenceKey"] == self.fingerprint
             && !self.blocked(pending["reply"].as_str().unwrap_or(""))
-            && self.score(&pending["evidence"]).is_some()
+            && (pending["evidence"].is_null() || self.score(&pending["evidence"]).is_some())
     }
 }
 
@@ -205,7 +205,7 @@ mod tests {
         "2026-12-18T20:00:00+08:00".parse().unwrap()
     }
     fn item(s: &str) -> Value {
-        json!({"kind":"discovery","key":s,"excerpt":s})
+        json!({"kind":"memory","key":s,"excerpt":s})
     }
     fn profile(db: &Dialogues, st: &State, t: LocalTime) -> Relevance {
         Relevance::load(db, "desktop", st, &Visibility::default(), t).unwrap()
@@ -216,6 +216,25 @@ mod tests {
         assert_eq!(data.as_array().unwrap().len(), 1);
         let reply = "今晚一起选两张构图吗？";
         json!({"id":"demo","session":"desktop","key":"sample","textKey":text_key(reply),"reply":reply,"references":[],"pending":true,"evidence":data[0],"topicKey":data[0]["topicKey"],"preferenceKey":r.fingerprint,"proposedAt":r.now})
+    }
+    #[test]
+    fn personal_topics_need_no_user_overlap_and_casual_speech_expires() {
+        let db = Dialogues::open(std::path::Path::new(":memory:")).unwrap();
+        let t = time();
+        db.observe_life(t.timestamp()).unwrap();
+        let rules = profile(&db, &State::default(), t);
+        for kind in ["project", "discovery"] {
+            let source = json!({"kind":kind,"key":"fold","id":"paper","excerpt":"折纸的反面也有花纹"});
+            assert!(rules.score(&source).is_some());
+        }
+        let note = json!({"id":"now","key":"chat","session":"desktop","pending":true,
+            "evidence":null,"proposedAt":t.timestamp(),"preferenceKey":rules.fingerprint,
+            "reply":"要是雪也能写字呢？"});
+        assert!(rules.current(&note, 0));
+        assert!(!rules.current(&note, t.timestamp()));
+        db.reserve_share("desktop", t.timestamp(), &note, None).unwrap();
+        assert_eq!(db.latest_share("desktop", t.timestamp()+599).unwrap().unwrap(), note);
+        assert!(db.latest_share("desktop", t.timestamp()+600).unwrap().unwrap().is_null());
     }
     #[test]
     fn old_or_hidden_user_text_is_not_a_reason_to_interrupt() {
