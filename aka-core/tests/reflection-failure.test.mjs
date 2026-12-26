@@ -1,0 +1,81 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { openCore } from '../hosts/electron.cjs';
+
+const exe = process.env.AKA_TEST_CORE_EXE || resolve(process.env.CARGO_TARGET_DIR ||
+  join(import.meta.dirname, '..', 'target'), 'debug', process.platform === 'win32' ? 'aka-core.exe' : 'aka-core');
+const marker = 'fixture-do-not-store';
+const cases = {
+  dropped: ['transport','model_unavailable',null,null],
+  rate: ['http','model_rate_limited',429,null],
+  length: ['response','incomplete_model_response',200,'length'],
+  shape: ['response','invalid_model_response',200,'stop'],
+  unknown: ['response','incomplete_model_response',200,'other'],
+  refused: ['tool','invalid_task_source',200,'tool_calls'],
+  follow: ['http','model_request_rejected',400,null,2],
+  silent: null, pursue: null
+};
+
+test('scheduled reflection records only bounded failure metadata', {timeout:90000}, async t => {
+  const root = mkdtempSync(join(tmpdir(),'aka-failure-'));
+  const calls = new Map();
+  const server = createServer(async (req,res) => {
+    const chunks=[];
+    for await (const chunk of req) chunks.push(chunk);
+    const {model:name} = JSON.parse(Buffer.concat(chunks));
+    const n = (calls.get(name) || 0) + 1;
+    calls.set(name,n);
+    if(name==='dropped') return req.socket.destroy();
+    const status = name==='rate' ? 429 : name==='follow' && n===2 ? 400 : 200;
+    res.writeHead(status,{'Content-Type':'application/json'});
+    if(status!==200) return res.end(JSON.stringify({error:{message:marker}}));
+    const tool = name==='refused' ? 'activity_record' : name==='follow' ? 'get_time' : null;
+    const finish_reason = tool ? 'tool_calls' : name==='unknown' ? marker : name==='length' ? 'length' : 'stop';
+    const action = name==='pursue' ? {action:'pursue',title:'light',progress:'compared shadows',next:'dusk'} : {action:'silent'};
+    const message = {role:name==='shape'?'user':'assistant',content:tool?null:JSON.stringify(action)};
+    if(tool) message.tool_calls=[{id:'test',type:'function',function:{name:tool,arguments:JSON.stringify({id:marker})}}];
+    res.end(JSON.stringify({choices:[{finish_reason,message}],usage:{total_tokens:100}}));
+  });
+  await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
+  t.after(()=>{server.close();rmSync(root,{recursive:true,force:true,maxRetries:3})});
+  const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.startsWith('AKA_')));
+  for(const key of Object.keys(env)) delete process.env[key];
+  process.env.AKA_AGENT_TOOLS='1';
+  t.after(()=>{delete process.env.AKA_AGENT_TOOLS;Object.assign(process.env,env)});
+  const results=await Promise.allSettled(Object.entries(cases).map(async ([name,expected])=>{
+    const dir=join(root,name), file=join(dir,'dialogue.sqlite3');
+    const activity=Promise.withResolvers();
+    const start=()=>openCore(exe,dir,{name,url:'http://127.0.0.1:'+server.address().port+'/chat/completions',apiKey:marker},activity.resolve);
+    let core=start();
+    try {
+      await core.call({op:'memory',action:'persona',text:'fixture'});
+      await core.call({op:'autonomy',session:'desktop',seconds:60,quietFrom:'00:00',quietUntil:'00:00',dailyBudget:1});
+    } finally { await core.close() }
+    const seed=new DatabaseSync(file);
+    try { seed.exec("UPDATE autonomy SET body=json_set(body,'$.revisit',1)") } finally { seed.close() }
+    core=start();
+    try {
+      await core.call({op:'daily',session:'desktop',action:{op:'pulse',awake:true,available:true,pose:'stand'}});
+      const timeout=AbortSignal.timeout(45000);
+      await Promise.race([activity.promise,new Promise((_,reject)=>timeout.onabort=()=>reject(Error(name)))]);
+      assert.equal(await core.call({op:'inbox'}),null);
+    } finally { await core.close() }
+    const db=new DatabaseSync(file,{readOnly:true});
+    try {
+      const {outcome}=db.prepare('SELECT outcome FROM life_choices ORDER BY seq DESC LIMIT 1').get();
+      assert.equal(outcome,expected?'failed':name,name);
+      const {detail}=db.prepare("SELECT json_extract(e.value,'$.detail') detail FROM companion c,json_each(c.body,'$.log') e WHERE c.session='desktop' AND json_extract(e.value,'$.kind')=? LIMIT 1").get(outcome);
+      assert.equal(calls.get(name),expected?.[4]??1,name);
+      assert.ok(!detail.includes(marker));
+      if(!expected) return assert.equal(detail,'');
+      const [stage,error,http,finish,requests=1]=expected;
+      assert.deepEqual(JSON.parse(detail),{stage,error,http,finish,requests},name);
+    } finally { db.close() }
+  }));
+  for(const result of results) if(result.status==='rejected') throw result.reason;
+});

@@ -158,7 +158,8 @@ impl Relevance {
         let overlap = crate::mind::terms(text).intersection(&self.recent).count();
         let shared = matches!(e["kind"].as_str(), Some("intention" | "topic"));
         let post = e["kind"] == "post";
-        if !shared && !post && topic.is_none() && overlap < 2 {
+        let observed = e["kind"] == "observation" && e["id"].is_string();
+        if !shared && !post && !observed && topic.is_none() && overlap < 2 {
             return None;
         }
         let bucket = text_key(topic.map(String::as_str).unwrap_or(e["key"].as_str()?));

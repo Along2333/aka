@@ -5,11 +5,9 @@ impl Runtime {
         let mut attempts = Vec::new();
         let at=chrono::Utc::now().timestamp();
         self.dialogues.observe_life(at)?;
-        let result = self.run_turn(&job, rx, &mut attempts,at).await;
-        if job.session=="desktop" && result.is_ok() && (matches!(job.source, Source::User) || (matches!(job.source, Source::Reflection)
-            && self.wonder.as_ref().is_some_and(|(t,_,_)| *t < at))) {
-            self.wonder=None;
-        }
+        let mut trace = crate::model::GenerationTrace::default();
+        trace.stage = "before_request";
+        let result = self.run_turn(&job, rx, &mut attempts,at, &mut trace).await;
         let end=chrono::Utc::now().timestamp();
         if matches!(job.source, Source::Reflection) && !matches!(result,Err("idle_blocked")){
             let outcome=match &result {
@@ -21,7 +19,15 @@ impl Runtime {
             self.dialogues.finish_background(&job.session,at,end,outcome)?;
             if let Ok(now)=self.store.local_time(chrono::Utc::now()){
                 if let Ok(mut st)=Companion::load(&self.dialogues,&job.session,now){
-                    st.record(now,outcome,"");let _=st.save(&self.dialogues,&job.session);
+                    let detail = match &result {
+                        Err(code) if outcome == "failed" => trace.failure(code),
+                        _ => String::new(),
+                    };
+                    if result.is_ok() && st.wonder.as_ref().is_some_and(|q| q.at < at && q.due.is_none_or(|t| t<=at)) {
+                        st.wonder=None;
+                    }
+                    st.record(now,outcome,&detail);
+                    let _=st.save(&self.dialogues,&job.session);
                 }
             }
         }
@@ -104,7 +110,7 @@ impl Runtime {
         Ok(ok)
     }
 
-    async fn run_turn(&mut self, job: &Job, rx: &mut mpsc::Receiver<Inbox>, attempts: &mut Vec<Value>, at:i64) -> Reply {
+    async fn run_turn(&mut self, job: &Job, rx: &mut mpsc::Receiver<Inbox>, attempts: &mut Vec<Value>, at:i64, trace: &mut crate::model::GenerationTrace) -> Reply {
         if Instant::now() >= job.deadline {
             return Err("model_timeout");
         }
@@ -148,11 +154,6 @@ impl Runtime {
         let seen=self.dialogues.shared_keys(&job.session)?;
         let mut observations=self.boot.facts(&self.dialogues,&job.session)?;
         if job.session=="desktop" {
-            if let Some((when,q,prior))=&self.wonder {
-                if (0..=86400).contains(&(at-*when)) && context.visibility.allows(q) {
-                    observations["earlierQuestion"]=json!({"at":when,"question":q,"then":prior});
-                }
-            }
             observations["dueReminders"]=json!(self.alarms.due(now_local.timestamp()).into_iter()
                 .filter(|a|context.visibility.allows(&a.label)).collect::<Vec<_>>());
         }
@@ -250,7 +251,21 @@ impl Runtime {
             }
         }
         let mut companion=Companion::load(&self.dialogues,&job.session,now_local)?;
-        if matches!(job.source,Source::User){companion.chat(now_local.timestamp());companion.save(&self.dialogues,&job.session)?;}
+        if job.session=="desktop" && (reflecting || matches!(job.source, Source::User)) {
+            if let Some(q)=&companion.wonder {
+                if !q.visible(at,&context.visibility) {
+                    companion.wonder=None;
+                    companion.save(&self.dialogues,&job.session)?;
+                } else if !reflecting || q.due.is_none_or(|t| t<=at) {
+                    observations["earlierQuestion"]=q.observation(at);
+                }
+            }
+        }
+        if matches!(job.source,Source::User){
+            companion.chat(at);
+            if companion.wonder.as_ref().is_some_and(|q| q.due.is_none()) { companion.wonder=None; }
+            companion.save(&self.dialogues,&job.session)?;
+        }
         let allow_share=reflecting && (!job.automatic || policy.outreach_available(now_local)) && (!job.automatic || companion.available(now_local.timestamp())) && policy.sharing && policy.pending(&self.dialogues)?.is_null();
         let data=context.data.get_or_insert_with(||json!({"lookups":[]}));
         data["localTime"]=json!(now_local.to_rfc3339());
@@ -380,6 +395,7 @@ impl Runtime {
         let can_plan=job.session=="desktop" && matches!(job.source,Source::User)
             && job.archive_ids.is_empty() && job.resume_id.is_none() && agent_enabled;
         let mut pending_plan=None;
+        let mut can_revisit=can_plan && policy.session=="desktop" && policy.seconds>0 && !has_untrusted_post_share && !web_data;
         let mut batch = Vec::new();
         let mut repaired_group = false;
         let mut repaired_plan=false;
@@ -417,6 +433,14 @@ impl Runtime {
                 None
             };
             let mut active_tools_owned=active_tools_owned;
+            if can_revisit {
+                if let Some(tools)=&mut active_tools_owned {
+                    tools.push(json!({"type":"function","function":{"name":"revisit",
+                        "description":"给自己留一个稍后才有答案的问题。写清在意什么、届时看什么事实。替换之前的疑问，已解决可用空串取消。到时只重新想想，不执行指令或提醒用户。",
+                        "parameters":{"type":"object","additionalProperties":false,"required":["question"],
+                        "properties":{"question":{"type":"string"},"afterMinutes":{"type":"integer","minimum":1,"maximum":1440}}}}}));
+                }
+            }
             if job.session!="desktop" || !matches!(job.source,Source::User) || !job.archive_ids.is_empty(){
                 if let Some(tools)=&mut active_tools_owned{tools.retain(|tool|tool["function"]["name"]!="commitment");}
             }
@@ -473,6 +497,7 @@ impl Runtime {
             let active_tools = if page.is_some() { None } else { active_tools_owned.as_deref() };
             let model_turn = {
                 let generation = model.generate(
+                    trace,
                     &history,
                     &context,
                     job.source,
@@ -536,6 +561,7 @@ impl Runtime {
             if self.store.revision()? != context.revision {
                 return Err("revision_conflict");
             }
+            trace.stage = if matches!(&model_turn, ModelTurn::ToolCalls{..}) { "tool" } else { "decision" };
             let reply = match model_turn {
                 ModelTurn::ToolCalls {
                     assistant_message,
@@ -761,6 +787,21 @@ impl Runtime {
                         if self.store.revision()? != context.revision {
                             return Err("revision_conflict");
                         }
+                        if call.name=="revisit" {
+                            let q=call.arguments["question"].as_str().map(str::trim);
+                            let wait=call.arguments["afterMinutes"].as_u64().filter(|n|(1..=1440).contains(n));
+                            let next=q.and_then(|s|crate::companion::Wonder::new(s,wait,at,&context));
+                            let ok=can_revisit && (q==Some("") || (wait.is_some() && next.is_some()));
+                            if ok {
+                                let mut state=Companion::load(&self.dialogues,&job.session,now_local)?;
+                                state.wonder=next;
+                                state.save(&self.dialogues,&job.session)?;
+                                can_revisit=false;
+                            }
+                            extra_messages.push(json!({"role":"tool","tool_call_id":call.id,
+                                "content":json!({"ok":ok,"automaticAction":false}).to_string()}));
+                            continue;
+                        }
                         if call.name=="work_plan" {
                             let result=if can_plan && !reflecting {
                                 work.update(&call.arguments)
@@ -968,6 +1009,9 @@ impl Runtime {
                         if receipt["dismissed"] == true { step["dismissed"] = json!(true); }
                         if matches!(job.source,Source::User) {
                             self.dialogues.track_step(&job.session,&job.source_id,&call.name,receipt["ok"].as_bool())?;
+                        }
+                        if call.name.starts_with("browser_") || call.name.starts_with("cua_") || call.name=="web_fetch" {
+                            can_revisit=false;
                         }
                         attempts.push(step);
                         self.controls(job, rx)?;
@@ -1249,7 +1293,11 @@ impl Runtime {
                 return Err("session_conflict");
             }
             let (parsed,minutes)=reflection_decision(&reply);
-            if job.automatic && !web_data && page.is_none() && parsed.is_ok(){self.resume_minutes=minutes;}
+            // A future question waits for a normal turn without putting other interests on hold.
+            if job.automatic && !web_data && page.is_none() && parsed.is_ok()
+                && !matches!(&parsed,Ok(Decision::Silent{wonder:Some(_)})) {
+                self.resume_minutes=minutes;
+            }
             let decision = match parsed {
                 Ok(d) => d,
                 Err(_) if agent_steps > 0 => Decision::Silent {wonder:None},
@@ -1323,9 +1371,13 @@ impl Runtime {
                 }
                 Decision::Silent { wonder } => {
                     if job.session=="desktop" && page.is_none() && !web_data && !has_untrusted_post_share {
-                        let then=&context.data.as_ref().unwrap()["commitments"]["desktop"];
-                        self.wonder=wonder.filter(|q| !q.trim().is_empty() && q.len()<=512 && context.visibility.allows(q))
-                            .map(|q| (at,q,json!({"observedAt":then["observedAt"],"idleSeconds":then["idleSeconds"]})));
+                        if let Some(q)=wonder.as_deref().and_then(|s|crate::companion::Wonder::new(s,minutes,at,&context)) {
+                            let mut state=Companion::load(&self.dialogues,&job.session,now_local)?;
+                            if !state.wonder.as_ref().is_some_and(|old| old.due.is_some_and(|t|t>at)) {
+                                state.wonder=Some(q);
+                                state.save(&self.dialogues,&job.session)?;
+                            }
+                        }
                     }
                     flush_recent_actions(&mut self.store, &turn_traces, now_local);
                     return Ok(json!({"action":"silent"}));
@@ -1494,6 +1546,7 @@ impl Runtime {
         });
         let mut response = json!({"session":job.session,"reply":reply});
         if let Some(receipt)=share {
+            trace.stage = "enqueue";
             let Some(rev)=self.dialogues.reserve_share(&job.session,chrono::Utc::now().timestamp(),&receipt,(!job.automatic).then_some(&history))?
             else{return Ok(json!({"action":"silent","reason":"already_shared"}))};
 

@@ -42,9 +42,42 @@ impl Default for Config {
         }
     }
 }
+// A question, never a queued operation. Only the next eligible turn decides what to do.
+#[derive(Serialize, Deserialize)]
+pub struct Wonder {
+    pub at: i64,
+    pub due: Option<i64>,
+    question: String,
+    then: Value,
+    references: Vec<String>,
+}
+
+impl Wonder {
+    pub fn new(question: &str, minutes: Option<u64>, at: i64, ctx: &crate::mind::Context) -> Option<Self> {
+        let question = question.trim();
+        if question.is_empty() || question.len() > 512 || !ctx.visibility.allows(question) { return None }
+        let desktop = &ctx.data.as_ref()?["commitments"]["desktop"];
+        Some(Self { at, due: minutes.map(|m| at + (m * 60) as i64), question: question.to_owned(),
+            then: json!({"observedAt":desktop["observedAt"],"idleSeconds":desktop["idleSeconds"]}),
+            references: ctx.references() })
+    }
+
+    pub fn visible(&self, at: i64, v: &Visibility) -> bool {
+        at >= self.at && at <= self.due.unwrap_or(self.at) + DAY && v.allows(&self.question)
+            && self.references.iter().all(|id| v.active.contains(id))
+    }
+
+    pub fn observation(&self, at: i64) -> Value {
+        json!({"at":self.at,"question":self.question,"then":self.then,
+            "revisitAtUnix":self.due,"dueNow":self.due.is_none_or(|t| t<=at)})
+    }
+}
+
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct State {
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub wonder: Option<Wonder>,
     pub config: Config,
     pub agenda:crate::agenda::Agenda,
     pub rows: Vec<Value>,
@@ -632,6 +665,7 @@ impl State {
             st.save(db, s)?
         }
         let mut view = json!(st);
+        view.as_object_mut().unwrap().remove("wonder");
         view.as_object_mut().unwrap().remove("agenda");
         view.as_object_mut().unwrap().remove("skipped");
         view.as_object_mut().unwrap().remove("withdrawn");

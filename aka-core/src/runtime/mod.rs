@@ -203,7 +203,6 @@ pub struct Runtime {
     queue: VecDeque<Job>,
     pending_probe: Option<u32>,
     observed:Value,
-    wonder: Option<(i64, String, Value)>,
     resume_minutes:Option<u64>,
 }
 
@@ -253,7 +252,7 @@ impl Runtime {
             alarms: AlarmStore::open(dir),
             queue: VecDeque::new(),
             pending_probe: None,
-            observed:Value::Null, wonder:None, resume_minutes:None,
+            observed:Value::Null, resume_minutes:None,
             reviews: vec![], dispatch_at: Instant::now(),
         })
     }
@@ -420,6 +419,8 @@ impl Runtime {
             let id=evidence["id"].as_str().unwrap_or_default();
             let (_,st)=FrontierState::load(&self.store)?;
             match evidence["kind"].as_str(){
+                Some("observation")=>!self.dialogues.choices(&policy.session)?.iter()
+                    .any(|row| evidence["excerpt"]==row.to_string()),
                 Some("page")=>!self.permissions.browser
                     || !evidence["url"].as_str().is_some_and(|u|ctx.visibility.allows(u))
                     || !public_share_matches(&pending["evidence"],evidence["key"].as_str().unwrap_or_default(),evidence["quote"].as_str().unwrap_or_default()),
@@ -570,7 +571,7 @@ impl Runtime {
                     let tick=action["op"]=="tick";
                     if session=="desktop" && action["op"]=="offline"{
                         for review in self.reviews.drain(..) { review.handle.abort(); }
-                        self.wonder=None;self.observed=Value::Null;cancel=active.is_some_and(|j|j.automatic);
+                        self.observed=Value::Null;cancel=active.is_some_and(|j|j.automatic);
                         crate::commitments::event(&self.dialogues,"offline",chrono::Utc::now().timestamp()).map(|_|json!({}))
                     }else if session=="desktop" && matches!(action["op"].as_str(),Some("tasks"|"pulse")){
                         let now=chrono::Utc::now().timestamp();

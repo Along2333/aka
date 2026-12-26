@@ -153,7 +153,7 @@ impl Dialogues {
         db(rows.collect())
     }
 
-    fn choices(&self, session:&str)->Result<Vec<Value>, &'static str>{
+    pub(crate) fn choices(&self, session:&str)->Result<Vec<Value>, &'static str>{
         let mut q=db(self.0.prepare("SELECT started,finished,outcome FROM life_choices WHERE session=?1 ORDER BY seq DESC LIMIT 8"))?;
         let rows=db(q.query_map([session],|r|Ok(json!({"startedUnix":r.get::<_,i64>(0)?,"finishedUnix":r.get::<_,Option<i64>>(1)?,"outcome":r.get::<_,Option<String>>(2)?}))))?;
         db(rows.collect())
@@ -330,6 +330,19 @@ pub fn candidates(data: &Value, seen: &[String], view: &crate::journal::Visibili
                 "speaker":role,"time":time,"verification":row["verification"],"verbatim":row["source"]["quote"]}));
         }
     };
+    let facts=&data["runtimeObservations"];
+    let question=&facts["earlierQuestion"];
+    if question["dueNow"]==true {
+        if let Some(since)=question["at"].as_i64() {
+            for row in facts["recentDecisionsNewestFirst"].as_array().into_iter().flatten() {
+                if let Some(start)=row["startedUnix"].as_i64().filter(|t|*t>since) {
+                    if row["outcome"].is_string() && row["finishedUnix"].is_number() {
+                        add(&start.to_string(),"observation",&row.to_string(),row);
+                    }
+                }
+            }
+        }
+    }
     for field in ["memories", "handoffs"] {
         for v in data[field].as_array().into_iter().flatten() {
             if let Some(id) = v["id"].as_str().filter(|id| view.active.contains(*id)) {

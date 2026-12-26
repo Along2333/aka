@@ -8,6 +8,38 @@ use reqwest::{header::CONTENT_TYPE, Client, Url};
 use serde_json::{json, Value};
 use std::{env, net::IpAddr, time::Duration};
 
+// One turn, main generation requests only. Never retain provider strings or payloads.
+#[derive(Default)]
+pub(crate) struct GenerationTrace {
+    pub stage: &'static str,
+    requests: u32,
+    http: Option<u16>,
+    finish: Option<&'static str>,
+}
+
+impl GenerationTrace {
+    fn sending(&mut self) {
+        *self = Self { stage: "transport", requests: self.requests + 1, ..Self::default() };
+    }
+    fn received(&mut self, status: u16) {
+        self.http = Some(status);
+        self.stage = if (200..300).contains(&status) { "response" } else { "http" };
+    }
+    pub fn failure(&self, error: &str) -> String {
+        let code = match error {
+            "model_timeout" | "model_unavailable" | "model_rate_limited" | "model_request_rejected"
+            | "model_auth_failed" | "model_insufficient_balance" | "model_endpoint_not_found"
+            | "model_response_too_large" | "invalid_model_response" | "incomplete_model_response"
+            | "model_not_configured" | "background_budget" | "invalid_task_source" | "invalid_reply_source"
+            | "tool_limit" | "invalid_reflection" | "session_conflict" | "invalid_project"
+            | "writing_not_verified" | "invalid_memory_request" | "invalid_memory_entry" => error,
+            _ => "other",
+        };
+        json!({"stage":self.stage,"error":code,"requests":self.requests,
+            "http":self.http,"finish":self.finish}).to_string()
+    }
+}
+
 const MAX_BODY: usize = 4 * 1024 * 1024;
 const MAX_REPLY: usize = 64 * 1024;
 const INVALID: &str = "invalid_model_response";
@@ -305,6 +337,7 @@ impl Model {
     }
     pub async fn generate(
         &self,
+        trace: &mut GenerationTrace,
         history: &History,
         context: &crate::mind::Context,
         source: Source,
@@ -316,6 +349,7 @@ impl Model {
         stream: bool,
         emit: impl FnMut(&str) -> Result<(), &'static str>,
     ) -> Result<ModelTurn, &'static str> {
+        *trace = GenerationTrace { stage: "prepare", requests: trace.requests, ..Default::default() };
         let has_tools = tools.is_some_and(|t| !t.is_empty());
         // Keep desktop signals out of the user's words on the tool-enabled host.
         let sensor = if has_tools && matches!(source, Source::User)
@@ -413,7 +447,9 @@ impl Model {
         if let Some(key) = &self.key {
             request = request.bearer_auth(key);
         }
+        trace.sending();
         let mut response = request.send().await.map_err(transport)?;
+        trace.received(response.status().as_u16());
 
         // Graceful fallback if the provider rejects OpenAI `tools` with HTTP 400.
         if response.status().as_u16() == 400 && has_tools && extra_messages.is_empty() {
@@ -427,14 +463,17 @@ impl Model {
                     }
                 }
             });
+            trace.stage = "retry_prepare";
             let charge=if let Some(m)=meter{Some((m,m.reserve(&mut payload,2048)?))}else{None};
             let mut retry = self.client.post(self.url.clone()).json(&payload);
             if let Some(key) = &self.key {
                 retry = retry.bearer_auth(key);
             }
+            trace.sending();
             response = retry.send().await.map_err(transport)?;
+            trace.received(response.status().as_u16());
             return match response.status().as_u16() {
-                200..=299 => Self::read_reply(response, stream, false, charge, emit).await,
+                200..=299 => Self::read_reply(trace, response, stream, false, charge, emit).await,
                 401 | 403 => Err("model_auth_failed"),
                 402 => Err("model_insufficient_balance"),
                 404 => Err("model_endpoint_not_found"),
@@ -453,10 +492,11 @@ impl Model {
             500..=599 => return Err("model_unavailable"),
             _ => return Err("model_request_rejected"),
         }
-        Self::read_reply(response, stream, has_tools, charge, emit).await
+        Self::read_reply(trace, response, stream, has_tools, charge, emit).await
     }
 
     async fn read_reply(
+        trace: &mut GenerationTrace,
         mut response: reqwest::Response,
         stream: bool,
         allow_tools: bool,
@@ -478,7 +518,7 @@ impl Model {
         let mut cursor = 0;
         let mut data = String::new();
         let mut output = String::new();
-        while let Some(chunk) = response.chunk().await.map_err(transport)? {
+        while let Some(chunk) = response.chunk().await.map_err(|e| { trace.stage = "body_transport"; transport(e) })? {
             if bytes.len() + chunk.len() > MAX_BODY {
                 return Err("model_response_too_large");
             }
@@ -539,6 +579,16 @@ impl Model {
         let body: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
         let choice = &body["choices"][0];
         if let Some((m,cost))=charge{m.settle(cost,&body);}
+        trace.finish = Some(match choice["finish_reason"].as_str() {
+            Some("stop") => "stop",
+            Some("length") => "length",
+            Some("tool_calls") => "tool_calls",
+            Some("function_call") => "function_call",
+            Some("content_filter") => "content_filter",
+            Some("insufficient_system_resource") => "insufficient_system_resource",
+            None if choice["finish_reason"].is_null() => "missing",
+            _ => "other",
+        });
         validate_choice(choice, allow_tools)?;
         let message = &choice["message"];
         if message["role"] != "assistant" {
