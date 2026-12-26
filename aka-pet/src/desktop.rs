@@ -160,6 +160,19 @@ pub fn last_input_tick() -> Option<u32> {
 #[cfg(not(target_os = "windows"))]
 pub fn last_input_tick() -> Option<u32> { Some(0) }
 
+// Only elapsed time leaves this process.
+#[cfg(target_os = "windows")]
+pub fn window_switch_age() -> Option<u64> {
+    use std::{sync::Mutex, time::Instant};
+    static LAST: Mutex<(usize, Option<Instant>)> = Mutex::new((0, None));
+    let window = unsafe { GetForegroundWindow() } as usize;
+    if window == 0 { return None; }
+    let mut last = LAST.lock().ok()?;
+    if last.0 != 0 && last.0 != window { last.1 = Some(Instant::now()); }
+    last.0 = window;
+    last.1.map(|t| t.elapsed().as_secs())
+}
+
 #[cfg(target_os = "windows")]
 pub fn user_idle_seconds() -> u64 {
     let mut info = LastInputInfo {

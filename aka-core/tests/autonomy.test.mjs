@@ -100,6 +100,8 @@ test('A11 automatic speech awaits acknowledgement across restart and foreground 
     }
     for(const [name,c] of [['empty',empty],['withheld',withheld]]){
       assert.equal((await extraResults.get(name).promise).action,'silent');
+      const {policy}=await c.call({op:'runtime'});
+      assert.ok(policy.revisit<=Math.floor(Date.now()/1000)+policy.seconds+20);
       assert.equal(await c.call({op:'inbox'}),null);
       assert.equal((await c.call({op:'history',session:'desktop'})).turns.length,0);
     }
@@ -137,7 +139,7 @@ test('A11 automatic speech awaits acknowledgement across restart and foreground 
     assert.deepEqual(requests.sort(),['corrected','empty','interrupted','interrupted','private','speaker','withheld']);
   });
 
-test('Phase 4.5 background focus nudge advances active projects once and stops on repeated silent',
+test('focus repairs a malformed decision but accepts explicit silence without a second request',
   { timeout: 60000 }, async t => {
     const base = join(import.meta.dirname, '../../scratch');
     mkdirSync(base, { recursive: true });
@@ -160,7 +162,7 @@ test('Phase 4.5 background focus nudge advances active projects once and stops o
         return finish(JSON.stringify({ action: 'pursue', title: '整理资料', progress: '创建初始项目', next: '检索笔记' }));
       }
       if (model === 'nudge_then_work') {
-        if (count === 1) return finish(JSON.stringify({ action: 'silent' }));
+        if (count === 1) return finish('invalid decision');
         if (count === 2) {
           assert.match(messages.at(-1).content, /active project or curiosity seed/i);
           return finish(null, [{
@@ -234,7 +236,7 @@ test('Phase 4.5 background focus nudge advances active projects once and stops o
     const workerB = openWithAgent(dirB, 'nudge_stay_silent');
     const resB = await workerB.call({ op: 'think', session: 'desktop' });
     assert.equal(resB.action, 'silent');
-    assert.equal(seen.get('nudge_stay_silent'), 2);
+    assert.equal(seen.get('nudge_stay_silent'), 1);
   });
 
 test('Phase 4.5 untrusted post in shareSources keeps project_update usable while blocking memory_remember',

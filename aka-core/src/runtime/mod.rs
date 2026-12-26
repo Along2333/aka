@@ -203,6 +203,7 @@ pub struct Runtime {
     queue: VecDeque<Job>,
     pending_probe: Option<u32>,
     observed:Value,
+    wonder: Option<(i64, String, Value)>,
     resume_minutes:Option<u64>,
 }
 
@@ -252,7 +253,7 @@ impl Runtime {
             alarms: AlarmStore::open(dir),
             queue: VecDeque::new(),
             pending_probe: None,
-            observed:Value::Null, resume_minutes:None,
+            observed:Value::Null, wonder:None, resume_minutes:None,
             reviews: vec![], dispatch_at: Instant::now(),
         })
     }
@@ -393,6 +394,10 @@ impl Runtime {
     fn inbox(&mut self, ack: Option<String>) -> Reply {
         let policy = self.dialogues.policy()?;
         let pending = policy.pending(&self.dialogues)?;
+        if pending["evidence"]["kind"]=="page" && !self.permissions.browser {
+            self.dialogues.update_policy(|p|p.acknowledge(pending["id"].as_str().ok_or("unknown_delivery")?, &pending))?;
+            return if ack.is_some(){Err("unknown_delivery")}else{Ok(Value::Null)};
+        }
         if let Some(id) = ack {
             if pending["pending"]==true && pending["id"]==id {
                 let now=self.store.local_time(chrono::Utc::now())?;
@@ -415,6 +420,9 @@ impl Runtime {
             let id=evidence["id"].as_str().unwrap_or_default();
             let (_,st)=FrontierState::load(&self.store)?;
             match evidence["kind"].as_str(){
+                Some("page")=>!self.permissions.browser
+                    || !evidence["url"].as_str().is_some_and(|u|ctx.visibility.allows(u))
+                    || !public_share_matches(&pending["evidence"],evidence["key"].as_str().unwrap_or_default(),evidence["quote"].as_str().unwrap_or_default()),
                 Some("post")=>!self.permissions.browser||!self.dialogues.post_live(&policy.session,&pending["evidence"],now,&ctx.visibility),
                 Some("project")=> !st.projects.iter().any(|v|v.id==id && v.progress_notes.last().is_some_and(|note|evidence["key"]==format!("project:{id}:{}",crate::life::text_key(note)))),
                 Some("discovery")=> !st.discoveries.iter().any(|v|v.id==id),
@@ -499,6 +507,7 @@ impl Runtime {
                     cua,
                     terminal,
                 }) => {
+                    cancel = self.permissions.browser && !browser && active.is_some_and(|j| matches!(j.source, Source::Reflection));
                     self.permissions = ToolPermissions {
                         browser,
                         screen_view,
@@ -561,7 +570,7 @@ impl Runtime {
                     let tick=action["op"]=="tick";
                     if session=="desktop" && action["op"]=="offline"{
                         for review in self.reviews.drain(..) { review.handle.abort(); }
-                        self.observed=Value::Null;cancel=active.is_some_and(|j|j.automatic);
+                        self.wonder=None;self.observed=Value::Null;cancel=active.is_some_and(|j|j.automatic);
                         crate::commitments::event(&self.dialogues,"offline",chrono::Utc::now().timestamp()).map(|_|json!({}))
                     }else if session=="desktop" && matches!(action["op"].as_str(),Some("tasks"|"pulse")){
                         let now=chrono::Utc::now().timestamp();
@@ -573,6 +582,15 @@ impl Runtime {
                             self.dialogues.sample_pose(&session,action["pose"].as_str().unwrap_or("unknown"),now,self.observed["observedAt"].is_number())?;
                             self.observed=json!({"pose":action["pose"],"move":action["move"],"busy":action["busy"],"awake":action["awake"],"idle":action["idle"],"supportedPoses":action["supportedPoses"]});
                             self.observed["observedAt"]=json!(now);
+                            for key in ["idleSeconds","windowSwitchAgeSeconds"] {
+                                if let Some(n)=action[key].as_u64(){self.observed[key]=json!(n);}
+                            }
+                            let contact=&action["lastContact"];
+                            if let (Some(text),Some(age))=(contact["summary"].as_str(),contact["ageSeconds"].as_u64()) {
+                                if age<=7200 && text.len()<=512 {
+                                    self.observed["lastContact"]=json!({"summary":text,"at":now-age as i64});
+                                }
+                            }
                             if !action["holding"].is_string() && !crate::commitments::pending(&self.dialogues)?{
                                 return self.output.reply(Some(id),crate::commitments::event(&self.dialogues,"pulse",now).map(|_|json!({}))).map(|_|false)
                             }
@@ -833,6 +851,23 @@ mod tests {
         assert_eq!(timer.multiplier, 1);
     }
 
+    #[test]
+    fn public_page_evidence_requires_a_real_excerpt_and_the_same_visible_source() {
+        let url=crate::reading::address("https://north.example/light").unwrap();
+        let article="Paper lanterns cast soft shadows. This is a synthetic public article.";
+        let item=crate::sources::article(&url,article,article,"Lanterns","static").unwrap();
+        let mut view=crate::journal::Visibility::default();
+        let source=public_share_source(&item,&view,"2026-01-01T12:00:00+08:00").unwrap();
+        assert_eq!(source["speaker"],"external");
+        assert_eq!(source["url"],url.as_str());
+        let key=source["key"].as_str().unwrap();
+        assert!(public_share_matches(&source,key,"soft shadows"));
+        assert!(!public_share_matches(&source,"read:fake","soft shadows"));
+        assert!(!public_share_matches(&source,key,"fabricated"));
+        assert!(!public_share_matches(&source,key," "));
+        view.blocked.insert("soft shadows".into());
+        assert!(public_share_source(&item,&view,"now").is_err());
+    }
     #[test]
     fn summarize_tool_trace_captures_browsing_and_skips_internal_tools() {
         assert!(summarize_tool_trace("tools_mount", &json!({}), "{}").is_none());

@@ -308,7 +308,7 @@ impl Dialogues {
 pub fn candidates(data: &Value, seen: &[String], view: &crate::journal::Visibility) -> Vec<Value> {
     let mut out = Vec::new();
     let mut add = |id: &str, kind: &str, body: &str, row: &Value| {
-        if body.trim().is_empty() || !view.allows(body) {
+        if body.trim().is_empty() || body.starts_with("[untrusted-web]") || !view.allows(body) {
             return;
         }
         let key = if kind == "project" {
@@ -398,6 +398,16 @@ pub fn text_key(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn external_project_notes_do_not_become_verified_personal_sources() {
+        let data=json!({"frontier":{"projects":[
+            {"id":"p1","progressNotes":["[untrusted-web] external statement"]},
+            {"id":"p2","progressNotes":["my own observation"]}
+        ]}});
+        let sources=candidates(&data,&[],&crate::journal::Visibility::default());
+        assert_eq!(sources.len(),1);
+        assert_eq!(sources[0]["id"],"p2");
+    }
     #[test]
     fn fresh_profile_reports_observed_poses_before_first_chat(){
         let dir=tempfile::tempdir().unwrap();

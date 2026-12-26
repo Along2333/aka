@@ -983,7 +983,18 @@ async fn life_settings(app: AppHandle,state: tauri::State<'_, AppState>, action:
     let command = match action.as_str() {
         "daily" => {
             let mut action:Value=serde_json::from_str(value.as_deref().unwrap_or("{}")).map_err(|_|"invalid_query")?;
-            if matches!(action["op"].as_str(),Some("tick"|"pulse")){action["idle"]=json!(desktop::user_idle_seconds()>=60);}
+            if matches!(action["op"].as_str(),Some("tick"|"pulse")) {
+                let idle = desktop::user_idle_seconds();
+                action["idle"] = json!(idle >= 60);
+                if action["op"] == "pulse" {
+                    action["idleSeconds"] = json!(idle);
+                    action["lastContact"] = json!(state.last_physics.lock().unwrap().as_ref()
+                        .filter(|p| p.at.elapsed().as_secs() <= 7200)
+                        .map(|p| json!({"summary":p.summary,"ageSeconds":p.at.elapsed().as_secs()})));
+                    #[cfg(target_os = "windows")]
+                    { action["windowSwitchAgeSeconds"] = json!(desktop::window_switch_age()); }
+                }
+            }
             json!({"op":"daily","session":"desktop","action":action})
         }
         "unfinished" => json!({"op":"unfinished","session":"desktop","dismiss":value}),
@@ -1343,7 +1354,7 @@ async fn report_physics(
     notify_model: bool,
 ) -> Result<Option<String>, String> {
     *state.last_physics.lock().unwrap() = Some(PhysicsMemory {
-        summary: summary.clone(),
+        summary: format!("被抛起，高度 {max_altitude} px，峰速 {peak_speed:.0} px/s，碰壁 {} 次",wall_hits.len()),
         at: Instant::now(),
     });
     if !notify_model {

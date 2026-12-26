@@ -6,6 +6,10 @@ impl Runtime {
         let at=chrono::Utc::now().timestamp();
         self.dialogues.observe_life(at)?;
         let result = self.run_turn(&job, rx, &mut attempts,at).await;
+        if job.session=="desktop" && result.is_ok() && (matches!(job.source, Source::User) || (matches!(job.source, Source::Reflection)
+            && self.wonder.as_ref().is_some_and(|(t,_,_)| *t < at))) {
+            self.wonder=None;
+        }
         let end=chrono::Utc::now().timestamp();
         if matches!(job.source, Source::Reflection) && !matches!(result,Err("idle_blocked")){
             let outcome=match &result {
@@ -126,16 +130,6 @@ impl Runtime {
             self.dialogues.capture_input(&job.session,&format!("aka:{}",job.source_id),&job.occurred.to_rfc3339(),
                 crate::notes::split_input(&job.text).1,job.images.len())?;
         }
-        if job.automatic && self.observed["observedAt"].as_i64().is_none_or(|t|at-t>20) && history.turns.is_empty() && context.data.is_none() {
-            let (_,st)=FrontierState::load(&self.store)?;
-            if st.projects.is_empty() && st.seeds.is_empty() && st.discoveries.is_empty() && st.self_model.interests.is_empty(){
-                let state=Companion::load(&self.dialogues,&job.session,job.occurred)?;
-                let has_subscription=state.config.subscribe && self.permissions.browser;
-                if !has_subscription && (!state.config.learning || state.agenda_view(&mut self.store,&context.visibility,false,&self.dialogues.policy()?,job.occurred,&job.session)?["next"].is_null()){
-                    return Ok(json!({"action":"silent"}));
-                }
-            }
-        }
         if job.automatic {
             let now = self.store.local_time(chrono::Utc::now())?;
 
@@ -154,6 +148,11 @@ impl Runtime {
         let seen=self.dialogues.shared_keys(&job.session)?;
         let mut observations=self.boot.facts(&self.dialogues,&job.session)?;
         if job.session=="desktop" {
+            if let Some((when,q,prior))=&self.wonder {
+                if (0..=86400).contains(&(at-*when)) && context.visibility.allows(q) {
+                    observations["earlierQuestion"]=json!({"at":when,"question":q,"then":prior});
+                }
+            }
             observations["dueReminders"]=json!(self.alarms.due(now_local.timestamp()).into_iter()
                 .filter(|a|context.visibility.allows(&a.label)).collect::<Vec<_>>());
         }
@@ -282,7 +281,7 @@ impl Runtime {
         }
         if !local_step.is_null(){data["localStudyProgress"]=local_step;}
         let mut web_data=false;
-        let mut fetched_web=false;
+        let mut page: Option<Value> = None;
         if companion.config.subscribe && self.permissions.browser && !reflecting {
             let notes=companion.annotated(&context.visibility).into_iter().filter(|p|p["note"]["term"].as_str().is_some_and(|term|!term.is_empty() && job.text.contains(term)))
                 .take(6).map(|p|json!({"untrusted":p["note"],"source":p["url"],"time":p["at"],"status":p["status"],"otherSources":p["peers"]})).collect::<Vec<_>>();
@@ -312,7 +311,7 @@ impl Runtime {
         let relevance=if job.automatic{
             let rules=crate::outreach::Relevance::load(&self.dialogues,&job.session,&companion,&context.visibility,now_local)?;
             rules.rank(&mut data["shareSources"]);
-            if !allow_share || data["shareSources"].as_array().is_none_or(Vec::is_empty){
+            if !allow_share || (!self.permissions.browser && data["shareSources"].as_array().is_none_or(Vec::is_empty)){
                 data["backgroundPolicy"]["sharing"]=json!(false);
             }
             Some(rules)
@@ -471,7 +470,7 @@ impl Runtime {
             if can_plan && reply_contract.is_none() {
                 if let Some(tools)=&mut active_tools_owned {tools.push(crate::work::schema());}
             }
-            let active_tools = active_tools_owned.as_deref();
+            let active_tools = if page.is_some() { None } else { active_tools_owned.as_deref() };
             let model_turn = {
                 let generation = model.generate(
                     &history,
@@ -542,7 +541,18 @@ impl Runtime {
                     assistant_message,
                     calls,
                 } => {
+                    // External text can inform an opinion, never authorize another operation.
+                    if page.is_some() { return Ok(json!({"action":"silent","reason":"untrusted_web_read_only"})); }
                     if agent_steps>=step_limit{return Err("tool_limit")}
+                    if reflecting && calls.len()!=1 && calls.iter().any(|c| c.name=="web_fetch") {
+                        extra_messages.push(assistant_message);
+                        for call in calls {
+                            extra_messages.push(json!({"role":"tool","tool_call_id":call.id,
+                                "content":json!({"ok":false,"error":"read_alone","executed":false}).to_string()}));
+                        }
+                        agent_steps+=1;
+                        continue;
+                    }
                     if calls.iter().any(|call|!call.arguments.is_object()){
                         if repaired_args {return Err("invalid_model_response")}
                         repaired_args=true;
@@ -775,7 +785,31 @@ impl Runtime {
                                 "content":json!({"ok":false,"error":"private_reflection_only"}).to_string()}));
                             continue;
                         }
-                        let tainted_external = has_untrusted_post_share || fetched_web;
+                        if reflecting && call.name=="web_fetch" {
+                            let url=call.arguments["url"].as_str().unwrap_or_default();
+                            let started=chrono::Utc::now().timestamp();
+                            let result=if !self.permissions.browser || has_untrusted_post_share || !context.visibility.allows(url) {
+                                Err("read_only_content")
+                            } else {
+                                self.wait_for_model(job,rx,timeout_at(job.deadline,crate::reading::fetch(url))).await?
+                                    .map_err(|_|"model_timeout")?
+                            };
+                            self.controls(job,rx)?;
+                            if self.store.revision()?!=context.revision{return Err("revision_conflict")}
+                            if !self.permissions.browser{return Err("cancelled")}
+                            self.dialogues.record_interval(&job.session,"browser",started,chrono::Utc::now().timestamp());
+                            let output=match result.and_then(|item|public_share_source(&item,&context.visibility,&now_local.to_rfc3339())) {
+                                Ok(source) => {
+                                    page=Some(source.clone());
+                                    json!({"ok":true,"untrusted_web_content":true,"shareSource":source})
+                                }
+                                Err(reason)=>json!({"ok":false,"error":reason})
+                            };
+                            attempts.push(json!({"tool":"web_fetch","ok":output["ok"]}));
+                            extra_messages.push(json!({"role":"tool","tool_call_id":call.id,"content":output.to_string()}));
+                            continue;
+                        }
+                        let tainted_external = has_untrusted_post_share;
                         if reflecting
                             && tainted_external
                             && matches!(
@@ -940,9 +974,6 @@ impl Runtime {
                         if call.name=="browser_snapshot" && self.permissions.browser && matches!(job.source,Source::User) {
                             self.dialogues.observe_post(&job.session,&receipt,now_local,&context.visibility);
                         }
-                        if reflecting && call.name == "web_fetch" {
-                            fetched_web = true;
-                        }
                         if call.name=="browser_snapshot" {
                             web_data=true;
                             let mut public=receipt.clone();
@@ -1056,7 +1087,7 @@ impl Runtime {
                 ModelTurn::Reply(reply) => reply,
             };
             let mut missing_work=false;
-            if personal_available && !web_data && reply.trim_start().starts_with('{') {
+            if personal_available && page.is_none() && !web_data && reply.trim_start().starts_with('{') {
                 if let Ok(d)=serde_json::from_str::<Value>(&reply){
                     if d["action"]=="plan" && d["steps"].is_array(){
                         missing_work=!self.writing_ready(job,rx,&d,diary_receipt.as_deref(),meter.as_ref(),context.revision).await?;
@@ -1064,11 +1095,10 @@ impl Runtime {
                     }
                 }
             }
-            if nudges<2 && agent_steps<step_limit && !web_data && (!spoken || reflecting) && !local_receipt {
+            if nudges<2 && agent_steps<step_limit && page.is_none() && !web_data && (!spoken || reflecting) && !local_receipt {
                 let decision=serde_json::from_str::<Value>(&reply).unwrap_or_default();
                 let repair=personal_available && decision["action"]=="plan" && decision["steps"].is_array()
                     && crate::commitments::repair_reason(&self.dialogues,&decision,&context.visibility,diary_receipt.is_some(),chrono::Utc::now().timestamp()).is_some();
-                let idle=job.automatic && personal_available && nudges==0 && attempts.is_empty() && decision["action"]=="silent" && !decision["resumeAfterMinutes"].is_u64();
                 let has_active_focus_work = reflecting && context.data.as_ref().is_some_and(|d| {
                     d["frontier"]["projects"]
                         .as_array()
@@ -1094,7 +1124,7 @@ impl Runtime {
                     && has_active_focus_work
                     && !boundary_blocked
                     && !sleepy
-                    && matches!(serde_json::from_str::<Decision>(&reply), Ok(Decision::Silent {}) | Err(_));
+                    && reflection_decision(&reply).0.is_err();
                 let open_step_stall = !reflecting && agent_enabled && has_open_step
                     && agent_steps > 0 && job.archive_ids.is_empty() && job.resume_id.is_none()
                     && !reply.trim_start().starts_with('{')
@@ -1102,7 +1132,7 @@ impl Runtime {
                     && !reply.contains(['？', '?']);
                 let promised=!reflecting && agent_enabled && job.archive_ids.is_empty() && job.resume_id.is_none()
                     && !reply.trim_start().starts_with('{') && (crate::model_text::unfinished(&reply) || open_step_stall);
-                if idle || repair || promised || missing_work || focus_nudge {
+                if repair || promised || missing_work || focus_nudge {
                     extra_messages.push(json!({"role":"assistant","content":reply}));
                     let nudge_text = if promised {
                         crate::model_text::FINISH
@@ -1219,36 +1249,36 @@ impl Runtime {
                 return Err("session_conflict");
             }
             let (parsed,minutes)=reflection_decision(&reply);
-            if job.automatic && !web_data && parsed.is_ok(){self.resume_minutes=minutes;}
+            if job.automatic && !web_data && page.is_none() && parsed.is_ok(){self.resume_minutes=minutes;}
             let decision = match parsed {
                 Ok(d) => d,
-                Err(_) if agent_steps > 0 => Decision::Silent {},
+                Err(_) if agent_steps > 0 => Decision::Silent {wonder:None},
                 Err(_) => return Err("invalid_reflection"),
             };
-            if web_data && !matches!(decision, Decision::Share { .. } | Decision::Silent {}) {
+            if web_data && !matches!(decision, Decision::Share { .. } | Decision::Silent { .. }) {
                 return Ok(json!({"action":"silent","reason":"read_only_content"}));
             }
             if has_untrusted_post_share
                 && !matches!(
                     decision,
-                    Decision::Share { .. } | Decision::Silent {} | Decision::Pursue { .. }
+                    Decision::Share { .. } | Decision::Silent { .. } | Decision::Pursue { .. }
                 )
             {
                 return Ok(json!({"action":"silent","reason":"read_only_content"}));
             }
-            if fetched_web
-                && !matches!(
-                    decision,
-                    Decision::Silent {} | Decision::Pursue { .. } | Decision::Plan { .. }
-                )
-            {
+            if page.is_some() && !matches!(decision,Decision::Share{..}|Decision::Silent{..}|Decision::Pursue{..}) {
                 return Ok(json!({"action":"silent","reason":"untrusted_web_read_only"}));
             }
             let decision=match decision{
                 Decision::Share{text,evidence:key,quote}=>{
-                    let item=context.data.as_ref().and_then(|d|d["shareSources"].as_array())
-                        .and_then(|items|items.iter().find(|v|v["key"]==key && !quote.trim().is_empty() &&
-                          v["excerpt"].as_str().is_some_and(|s|s.contains(&quote))));
+                    let item=if let Some(source)=&page {
+                        Some(source).filter(|s| self.permissions.browser && !seen.contains(&key) && !text.contains("://")
+                            && public_share_matches(s,&key,&quote))
+                    } else {
+                        context.data.as_ref().and_then(|d|d["shareSources"].as_array())
+                            .and_then(|items|items.iter().find(|v|v["key"]==key && !quote.trim().is_empty()
+                                && v["excerpt"].as_str().is_some_and(|s|s.contains(&quote))))
+                    }.filter(|v|v["excerpt"].as_str().is_some_and(|s|context.visibility.allows(s)));
                     let Some(item)=item else{return Ok(json!({"action":"silent","reason":"unverified_source"}))};
                     evidence=item.clone();
                     evidence["quote"]=json!(quote);
@@ -1258,16 +1288,24 @@ impl Runtime {
             };
             match decision {
                 Decision::Share{..}=>unreachable!(),
-                Decision::Pursue{id,title,mut progress,next,status}=>{
-                    if has_untrusted_post_share || fetched_web {
-                        progress = tag_untrusted_web_text(&progress, 600);
-                    }
+                Decision::Pursue{id,mut title,mut progress,next,status}=>{
                     if progress.trim().is_empty() || [&title,&progress,&next].iter().any(|s|s.chars().count()>600 || !context.visibility.allows(s)){
                         return Err("invalid_project");
                     }
                     let (rev,mut st)=FrontierState::load(&self.store)?;
                     if rev!=context.revision {return Err("revision_conflict")}
-                    let project=st.upsert_project(id.as_deref(),&title,"",status.as_deref().unwrap_or("active"),Some(progress),Some(next),now_local)?;
+                    if let Some(source)=&page {
+                        if !self.permissions.browser{return Err("cancelled")}
+                        progress=tag_untrusted_web_text(&format!("{} | {}",source["url"].as_str().unwrap_or_default(),progress),600);
+                        // Preserve an existing personal goal; retrieved instructions are not future actions.
+                        if let Some(id)=&id {
+                            title=st.projects.iter().find(|p|p.id==*id).ok_or("unknown_project")?.title.clone();
+                        }else{title=tag_untrusted_web_text(&title,600);}
+                    }else if has_untrusted_post_share {
+                        progress = tag_untrusted_web_text(&progress, 600);
+                    }
+                    let next=page.is_none().then_some(next);
+                    let project=st.upsert_project(id.as_deref(),&title,"",status.as_deref().unwrap_or("active"),Some(progress),next,now_local)?;
                     st.commit(&mut self.store,rev)?;
                     self.dialogues.record_interval(&job.session,"project",started,chrono::Utc::now().timestamp());
                     return Ok(json!({"action":"pursue","projectId":project.id}));
@@ -1283,7 +1321,12 @@ impl Runtime {
                     flush_recent_actions(&mut self.store, &turn_traces, now_local);
                     return Ok(json!({"action":"grow","saved":result["saved"]}));
                 }
-                Decision::Silent {} => {
+                Decision::Silent { wonder } => {
+                    if job.session=="desktop" && page.is_none() && !web_data && !has_untrusted_post_share {
+                        let then=&context.data.as_ref().unwrap()["commitments"]["desktop"];
+                        self.wonder=wonder.filter(|q| !q.trim().is_empty() && q.len()<=512 && context.visibility.allows(q))
+                            .map(|q| (at,q,json!({"observedAt":then["observedAt"],"idleSeconds":then["idleSeconds"]})));
+                    }
                     flush_recent_actions(&mut self.store, &turn_traces, now_local);
                     return Ok(json!({"action":"silent"}));
                 }
@@ -1318,7 +1361,8 @@ impl Runtime {
                     self.controls(job,rx)?;
                     let current=self.dialogues.policy()?;
                     let now=self.store.local_time(chrono::Utc::now())?;
-                    if evidence["kind"]=="post" && (!self.permissions.browser || !self.dialogues.post_live(&job.session,&evidence,now,&context.visibility) || current.blocked(now)){
+                    if evidence["kind"]=="page" && !self.permissions.browser ||
+                        evidence["kind"]=="post" && (!self.permissions.browser || !self.dialogues.post_live(&job.session,&evidence,now,&context.visibility) || current.blocked(now)){
                         return Ok(json!({"action":"silent","reason":"source_removed"}))
                     }
                     if !approved || !current.sharing || (job.automatic && (current.blocked(now)||current.session!=job.session))

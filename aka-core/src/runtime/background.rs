@@ -247,10 +247,8 @@ impl Runtime {
         self.resume_minutes=None;
         let result = self.turn(job, rx).await;
         if let Some(idle) = &mut self.idle {
-            let productive=result.as_ref().is_ok_and(|v|v["action"]!="silent" || v["deliveryId"].is_string());
             let interrupted=matches!(result,Err("cancelled"|"interrupted"|"revision_conflict"));
-            if interrupted { idle.multiplier=1; }
-            idle.reset(!productive && !matches!(result,Err("idle_blocked"|"cancelled")));
+            idle.reset(result.is_err() && !interrupted && !matches!(result,Err("idle_blocked")));
             if interrupted {
                 idle.next=Instant::now()+idle.delay;
             }

@@ -110,6 +110,19 @@ pub(super) fn summarize_tool_trace(name: &str, args: &Value, output: &str) -> Op
     Some((name.to_owned(), summary))
 }
 
+pub(super) fn public_share_source(item: &Value, view: &crate::journal::Visibility, at: &str) -> Reply {
+    let url=item["url"].as_str().filter(|u|crate::reading::address(u).is_ok() && view.allows(u)).ok_or("check_sources")?;
+    let key=item["key"].as_str().filter(|k|k.starts_with("read:")).ok_or("check_sources")?;
+    let excerpt=item["article"].as_str().filter(|s|!s.trim().is_empty() && view.allows(s)).ok_or("no_article")?;
+    Ok(json!({"kind":"page","key":key,"speaker":"external","url":url,
+        "excerpt":excerpt,"untrusted":true,"time":at}))
+}
+
+pub(super) fn public_share_matches(source: &Value, key: &str, quote: &str) -> bool {
+    source["kind"]=="page" && source["key"]==key && !quote.trim().is_empty()
+        && source["excerpt"].as_str().is_some_and(|s|s.contains(quote))
+}
+
 pub(super) fn tag_untrusted_web_text(raw: &str, max_chars: usize) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.starts_with("[untrusted-web]") {

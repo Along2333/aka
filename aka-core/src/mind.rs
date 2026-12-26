@@ -74,7 +74,7 @@ pub enum Action {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Decision {
     Grow { change: crate::growth::Change },
-    Silent {},
+    Silent { wonder: Option<String> },
     Say { text: String },
     Share { text: String, evidence: String, quote: String },
     Pursue { id: Option<String>, title: String, progress: String, next: String, status: Option<String> },
