@@ -9,21 +9,23 @@
 
 **A Windows desktop pet you can try offline.** Drag Dafeiyu off the taskbar and let go. Connect a model for conversation, inspectable memories and follow-ups on unfinished interests. Built with Rust, Tauri 2 and SQLite. Source available under the custom MITNC-1.0 license.
 
+Review and correct memories, then choose which tools to enable. Building a different interface? See the [stdio protocol tests](aka-core/tests/protocol.rs) and host examples for [Rust](aka-core/hosts/rust.rs) and [Electron](aka-core/hosts/electron.cjs).
+
 ## First run
 
 1. On Windows x64 with [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), download **Aka-windows-x64.zip** from [the latest release](https://github.com/Along2333/aka/releases/latest). Extract the entire archive to a new writable folder. GitHub’s source archives require a build.
 2. Run **Aka.exe** and use the gear to explore actions. Offline play needs no account, API key or paid model. macOS and Linux sensing and control backends are in source only for this distribution.
 3. For chat, open **Model & Connection**. Enter a full compatible Chat Completions URL (e.g. `https://api.example.com/v1/chat/completions`), model ID and any required API key. Save and connect. A local loopback endpoint also works. Both chat and background reflection send context to the chosen provider and may incur charges. Review intervals and budgets first. Screen and file permissions are optional.
 
-**Which build?** Technical notes below track main. [v0.6.1](docs/releases/v0.6.1.md) covers chat preferences and routines. [v0.6.2 source notes](docs/releases/v0.6.2.md) cover due follow-ups and stage diagnostics. Check the tag attached to your ZIP. The downloads badge counts release assets, not people.
+**Which build?** Technical notes below track main. [v0.6.1](docs/releases/v0.6.1.md) covers chat preferences and routines. [v0.6.2 portable release](https://github.com/Along2333/aka/releases/tag/v0.6.2) covers due follow-ups and stage diagnostics. Check the tag attached to your ZIP. The downloads badge counts release assets, not people.
 
 **Upgrades and troubleshooting** Exit from the tray and back up the entire old folder including local-data. Try a clean extraction, quit, then migrate local-data as a unit. Roll back with the matching old program and backup. For a blank window, check WebView2, missing files and write access. If only chat fails, check endpoint path, model ID and quota without sharing credentials.
 
-Captured from the v0.6.1 portable app with a fresh profile. Offline idle animation and settings in Chinese, no model connected.
+Offline captures with fresh profiles and no model. From left to right, v0.6.2 switching poses via the actions panel (wave, hands to cheeks), v0.6.1 idle animation and v0.6.1 settings.
 
-<img src="docs/media/idle.gif" width="192" alt="Dafeiyu · 大肥鱼"> <img src="docs/media/settings.png" width="510" alt="Aka settings · 桌宠与外观">
+<img src="docs/media/actions.gif" width="170" alt="Wave and hands to cheeks · 招手与捧脸"> <img src="docs/media/idle.gif" width="170" alt="Dafeiyu · 大肥鱼"> <img src="docs/media/settings.png" width="420" alt="Aka settings · 桌宠与外观">
 
-[UECA Frontier](docs/UECA-Frontier.md) includes design goals. Inspect [state](aka-core/src/mind.rs), [autonomous choices](aka-core/src/life.rs) and [commitments](aka-core/src/commitments.rs) for implementation. For other shells see the [Rust](aka-core/hosts/rust.rs) and [Electron](aka-core/hosts/electron.cjs) stdio examples. Hosts must enforce permissions and data isolation. Third-party assets require separate rights.
+[UECA Frontier](docs/UECA-Frontier.md) includes design goals. Inspect [state](aka-core/src/mind.rs), [autonomous choices](aka-core/src/life.rs) and [commitments](aka-core/src/commitments.rs) for implementation. Hosts must enforce permissions and data isolation. Third-party assets require separate rights.
 
 ## Architecture
 

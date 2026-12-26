@@ -1,6 +1,6 @@
 # 更新日志
 
-## [v0.6.2](docs/releases/v0.6.2.md) · 2026-12-27
+## [v0.6.2](docs/releases/v0.6.2.md) · 2026-12-26 18:22 UTC / 2026-12-27 02:22 UTC+8
 
 - 统一活动校验和任务回执，标记采样中断，支持到期回访。
 - 日常搭话省去模型复审，带来源的分享继续核验。区分静默原因与请求失败。
@@ -8,6 +8,7 @@
 
 ## Published packages · 已发布便携包（UTC）
 
+- [v0.6.2](https://github.com/Along2333/aka/releases/tag/v0.6.2) · 2026-12-26 · Follow-ups and diagnostics · 到期回访与诊断
 - [v0.6.1](https://github.com/Along2333/aka/releases/tag/v0.6.1) · 2026-12-25 · Chat preferences and routines · 聊天偏好与作息
 - [v0.6.0](https://github.com/Along2333/aka/releases/tag/v0.6.0) · 2026-12-24 · Multi-turn chat and background tasks · 多轮对话和后台任务
 - [v0.5.0](https://github.com/Along2333/aka/releases/tag/v0.5.0) · 2026-12-22 · Multi-step tasks and focus · 多步任务与专注

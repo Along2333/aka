@@ -9,21 +9,23 @@
 
 **离线也能玩的 Windows 桌宠。** 大肥鱼会在任务栏散步，试试拖起她再松手。接上模型后可以聊天、查看和修正记忆，或让她在空闲时继续关心的事。Rust + Tauri 2 + SQLite，源码按自定义 MITNC-1.0 许可公开。
 
+记忆可核对、可纠正，工具按需授权。想接入自己的界面？参看[标准输入输出协议测试](aka-core/tests/protocol.rs)与 [Rust](aka-core/hosts/rust.rs)、[Electron](aka-core/hosts/electron.cjs) 宿主示例。
+
 ## 第一次启动
 
 1. 在 Windows x64 上准备 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，从[最新发行页](https://github.com/Along2333/aka/releases/latest)下载 **Aka-windows-x64.zip**，完整解压到新的可写目录。Source code 压缩包需要自行构建。
 2. 双击 **Aka.exe**，打开齿轮试试切换动作。离线互动无需账号、密钥或模型费用。macOS 与 Linux 的感知和操作后端在源码中，Windows 便携包不适用于这两个平台。
 3. 想聊天时进入 **模型与连接**，填写兼容 Chat Completions 的完整地址（例如 `https://api.example.com/v1/chat/completions`）、模型 ID 和服务所需的密钥，保存并连接。可选本机回环服务。聊天和后台思考都会向所选服务发送相关上下文，可能计费。先检查自主间隔与预算，按需授权工具。离线体验不用打开屏幕或文件权限。
 
-**版本怎么选？** 下方技术说明对应 main。[v0.6.1](docs/releases/v0.6.1.md) 有聊天偏好和作息，[v0.6.2 源码](docs/releases/v0.6.2.md) 增加到期回访与阶段诊断。下载时以发行页中附有 ZIP 的版本为准。徽章统计发行资产下载次数，无法推算安装人数。
+**版本怎么选？** 下方技术说明对应 main。[v0.6.1](docs/releases/v0.6.1.md) 有聊天偏好和作息，[v0.6.2 便携版](https://github.com/Along2333/aka/releases/tag/v0.6.2) 增加到期回访与阶段诊断。下载时以发行页中附有 ZIP 的版本为准。徽章统计发行资产下载次数，无法推算安装人数。
 
 **升级或排错** 先从托盘退出，另存整个旧目录，包括 local-data。用新目录测试后退出，再迁移完整的 local-data。回退时用旧程序和配套备份。窗口空白先检查 WebView2、解压是否完整和写权限。只有聊天失败时，核对模型 ID、完整路径与服务额度，勿公开密钥。
 
-下图来自 v0.6.1 便携版的全新档案，实录离线待机和中文设置页，未连接模型。
+离线实录（全新档案，无模型）。左起为 v0.6.2 通过「动作与表情」切换招手、捧脸，v0.6.1 待机动画与中文设置页。
 
-<img src="docs/media/idle.gif" width="192" alt="Dafeiyu · 大肥鱼"> <img src="docs/media/settings.png" width="510" alt="Aka settings · 桌宠与外观">
+<img src="docs/media/actions.gif" width="170" alt="Wave and hands to cheeks · 招手与捧脸"> <img src="docs/media/idle.gif" width="170" alt="Dafeiyu · 大肥鱼"> <img src="docs/media/settings.png" width="420" alt="Aka settings · 桌宠与外观">
 
-[UECA Frontier 设计文档](docs/UECA-Frontier.md)包含研究方向。可核查的实现包括[认知状态](aka-core/src/mind.rs)、[自主选择](aka-core/src/life.rs)和[承诺](aka-core/src/commitments.rs)。集成其他外壳时可参考 [Rust](aka-core/hosts/rust.rs) 和 [Electron](aka-core/hosts/electron.cjs) 的标准输入输出接口。宿主负责权限和数据隔离，第三方素材需另行授权。
+[UECA Frontier 设计文档](docs/UECA-Frontier.md)包含研究方向。可核查的实现包括[认知状态](aka-core/src/mind.rs)、[自主选择](aka-core/src/life.rs)和[承诺](aka-core/src/commitments.rs)。宿主负责权限和数据隔离，第三方素材需另行授权。
 
 ## 架构一览
 
