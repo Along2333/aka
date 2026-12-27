@@ -23,7 +23,7 @@
 
 离线实录（全新档案，无模型）。左起为 v0.6.2 通过「动作与表情」切换招手、捧脸，v0.6.1 待机动画与中文设置页。
 
-<img src="docs/media/actions.gif" width="170" alt="Wave and hands to cheeks · 招手与捧脸"> <img src="docs/media/idle.gif" width="170" alt="Dafeiyu · 大肥鱼"> <img src="docs/media/settings.png" width="420" alt="Aka settings · 桌宠与外观">
+<img src="docs/media/actions.gif" width="170" alt="Wave and hands to cheeks · 招手与捧脸"> <img src="docs/media/idle.gif" width="170" alt="大肥鱼"> <img src="docs/media/settings.png" width="420" alt="Aka settings · 桌宠与外观">
 
 [UECA Frontier 设计文档](docs/UECA-Frontier.md)包含研究方向。可核查的实现包括[认知状态](aka-core/src/mind.rs)、[自主选择](aka-core/src/life.rs)和[承诺](aka-core/src/commitments.rs)。宿主负责权限和数据隔离，第三方素材需另行授权。
 

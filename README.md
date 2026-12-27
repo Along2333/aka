@@ -1,4 +1,4 @@
-# Aka · Dafeiyu
+# Aka · 大肥鱼
 
 [简体中文](README_zh.md) · [Download for Windows](https://github.com/Along2333/aka/releases/latest) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
@@ -7,7 +7,7 @@
 [![Release asset downloads](https://img.shields.io/github/downloads/Along2333/aka/total?label=asset%20downloads)](https://github.com/Along2333/aka/releases)
 [![Custom license MITNC-1.0](https://img.shields.io/badge/custom%20license-MITNC--1.0-blue)](LICENSE)
 
-**A Windows desktop pet you can try offline.** Drag Dafeiyu off the taskbar and let go. Connect a model for conversation, inspectable memories and follow-ups on unfinished interests. Built with Rust, Tauri 2 and SQLite. Source available under the custom MITNC-1.0 license.
+**A Windows desktop pet you can try offline.** Drag 大肥鱼 off the taskbar and let go. Connect a model for conversation, inspectable memories and follow-ups on unfinished interests. Built with Rust, Tauri 2 and SQLite. Source available under the custom MITNC-1.0 license.
 
 Review and correct memories, then choose which tools to enable. Building a different interface? See the [stdio protocol tests](aka-core/tests/protocol.rs) and host examples for [Rust](aka-core/hosts/rust.rs) and [Electron](aka-core/hosts/electron.cjs).
 
@@ -23,7 +23,7 @@ Review and correct memories, then choose which tools to enable. Building a diffe
 
 Offline captures with fresh profiles and no model. From left to right, v0.6.2 switching poses via the actions panel (wave, hands to cheeks), v0.6.1 idle animation and v0.6.1 settings.
 
-<img src="docs/media/actions.gif" width="170" alt="Wave and hands to cheeks · 招手与捧脸"> <img src="docs/media/idle.gif" width="170" alt="Dafeiyu · 大肥鱼"> <img src="docs/media/settings.png" width="420" alt="Aka settings · 桌宠与外观">
+<img src="docs/media/actions.gif" width="170" alt="Wave and hands to cheeks · 招手与捧脸"> <img src="docs/media/idle.gif" width="170" alt="大肥鱼"> <img src="docs/media/settings.png" width="420" alt="Aka settings · 桌宠与外观">
 
 [UECA Frontier](docs/UECA-Frontier.md) includes design goals. Inspect [state](aka-core/src/mind.rs), [autonomous choices](aka-core/src/life.rs) and [commitments](aka-core/src/commitments.rs) for implementation. Hosts must enforce permissions and data isolation. Third-party assets require separate rights.
 
@@ -38,7 +38,7 @@ Offline captures with fresh profiles and no model. From left to right, v0.6.2 sw
 
 ## Advanced Guides & Reference
 
-[Desktop chat](aka-core/src/conversation.rs) uses up to six visible turns for pacing and the last three for mood cues and questions. These signals reset after a half-hour pause. With learning enabled, the model can also reference relevant preferences and recent message lengths. [103 fictional examples](aka-core/src/voice-examples.json) illustrate Dafeiyu’s voice. Nine recurring scenes illustrate the core voice. For messages up to 120 characters, the longest matching phrase can supply one rhythm example. Recent matches and previously used lines are skipped. The model also sees the last expressive cue’s distance, word overlap and short-turn runs. Configured personas and explicit style requests take priority. Repeating an explicit expression renews its 45-second hold. Automatic bubble breaks keep the original timer.
+[Desktop chat](aka-core/src/conversation.rs) uses up to six visible turns for pacing and the last three for mood cues and questions. These signals reset after a half-hour pause. With learning enabled, the model can also reference relevant preferences and recent message lengths. [103 fictional examples](aka-core/src/voice-examples.json) illustrate 大肥鱼’s voice. Nine recurring scenes illustrate the core voice. For messages up to 120 characters, the longest matching phrase can supply one rhythm example. Recent matches and previously used lines are skipped. The model also sees the last expressive cue’s distance, word overlap and short-turn runs. Configured personas and explicit style requests take priority. Repeating an explicit expression renews its 45-second hold. Automatic bubble breaks keep the original timer.
 
 During desktop chat, the model can outline two to six steps and show the current step alongside tool activity. With browser access enabled and mounted, consecutive public page reads run in groups of up to three. Duplicate URLs are fetched once per group. A progress update does not schedule future work.
 
@@ -59,7 +59,7 @@ Automatic reflection can schedule a follow-up across restarts. Due commitments m
 <details>
 <summary><strong>Customization: Avatars, Live2D, Personas & Stickers</strong></summary>
 
-- **Personas**: Ships with Dafeiyu (UECA Frontier enabled automatically) plus Winter and Whale seed personas under **Persona & Data → Edit Persona**.
+- **Personas**: Ships with 大肥鱼 (UECA Frontier enabled automatically) plus Winter and Whale seed personas under **Persona & Data → Edit Persona**.
 - **Custom Avatars**: Import PNG, WebP, GIF, or JPEG images, or a Live2D folder containing `.model3.json`, renderer-specific `.rig.json`, `.rig.bin`, and a PNG/WebP atlas (standard Cubism `.moc3` files cannot be loaded directly).
 - **Custom Stickers**: Place `.png`, `.webp`, or `.gif` files in `local-data/stickers/` next to `Aka.exe`. File basenames automatically become `[name]` inline sticker tokens.
 - **Language**: Follows the system locale by default and can be switched under **Desktop Pet & Appearance → Language**. Some recently added controls and messages are currently in Simplified Chinese only.
@@ -88,7 +88,7 @@ Automatic reflection can schedule a follow-up across restarts. Due commitments m
 <details>
 <summary><strong>Backups, Upgrades & Offline Recovery</strong></summary>
 
-- **Upgrading**: Keep the entire `local-data/` folder when upgrading. Upgrading replaces the built-in figure with Dafeiyu while preserving imported figures and saved personas (switch existing profiles under **Persona & Data**). Older single-file snapshots contain Memory only.
+- **Upgrading**: Keep the entire `local-data/` folder when upgrading. Upgrading replaces the built-in figure with 大肥鱼 while preserving imported figures and saved personas (switch existing profiles under **Persona & Data**). Older single-file snapshots contain Memory only.
 - **Paired Backups & Snapshots**: Preview paired Memory + dialogue backups before restoring to a separate directory; clearing chat offers a backup by default. Treat transcripts, version history, and snapshots as unencrypted private files.
 - **Offline Legacy Merge**: To merge two compatible legacy Memory ZIPs from the same profile offline, run in PowerShell beside the executables (the destination must be new; current documents win conflicts):
   ```powershell
