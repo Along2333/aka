@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { Motion, reactions, presentation } from '../web/motion.mjs';
-import { createRenderer, desktopRenderer } from '../web/renderer.mjs';
+import { createRenderer } from '../web/renderer.mjs';
 import { strings } from '../web/strings.mjs';
+import { createPlayer, sequences, hitPaths } from '../web/dafeiyu.mjs';
 import { buildVocabulary } from '../web/live2d.mjs';
 
 test('only playable figure words and their aliases resolve', () => {
@@ -109,35 +110,105 @@ test('all controls have labels in every supported locale',()=>{
     for(const label of Object.values(strings(lang))) assert.ok(label?.trim());
 });
 
-test('the offline default draws Dafeiyu offline and falls back to the built-in rig', async () => {
-  const attributes = new Map();
-  const container = {
-    set innerHTML(svg) {
-      for (const [, file] of svg.matchAll(/<image href="([^"]+)"/g)) {
-        assert.ok(existsSync(new URL('../web/' + file, import.meta.url)), file);
-      }
-      const parts = [...svg.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => ({
-        id,
-        getAttribute: name => attributes.get(id + name),
-        setAttribute: (name, value) => attributes.set(id + name, value),
-      }));
-      this.firstElementChild = { querySelectorAll: () => parts, remove() {} };
-    },
-  };
-  const actor = await desktopRenderer(container);
-  assert.equal(actor.figureMode, 'dafeiyu');
-  actor.draw(new Motion().step(0.1));
-  assert.match(attributes.get('tailtransform'), /rotate/);
-  const motion = new Motion();
-  const restingArm = attributes.get('armLtransform');
-  motion.play('wave');
-  for (let i = 0; i < 30; i++) actor.draw(motion.step(1 / 60));
-  assert.notEqual(attributes.get('armLtransform'), restingArm);
-  actor.perform('sleep', value => motion.sleep(value));
-  for (let i = 0; i < 60; i++) actor.draw(motion.step(1 / 60));
-  assert.ok(Number(attributes.get('sleepopacity')) > .95);
-  assert.ok(Number(attributes.get('eyeLopacity')) < .05);
-  assert.equal(await actor.setFigure('fox'), 'dafeiyu');
-  assert.equal(await actor.setFigure('unknown'), 'dafeiyu');
-  actor.destroy();
+const asset = file => new URL('../web/dafeiyu/' + file, import.meta.url);
+const manifest = JSON.parse(readFileSync(asset('manifest.v4.json'), 'utf8'));
+const masks = readFileSync(asset('hitmasks.bin'));
+const ready = () => true;
+
+test('the offline player can address every frame and its silhouette', () => {
+  const clips = sequences(manifest);
+  for (const [sheet, info] of Object.entries(manifest.atlases)) {
+    const data = readFileSync(asset(sheet + '-512.webp'));
+    assert.equal(data.toString('ascii', 8, 12), 'WEBP');
+    for (let cell = 0; cell < info.frames.length; cell++) {
+      const paths = hitPaths(masks, info.offset, sheet, cell);
+      assert.ok(paths.head && paths.body, sheet + ' ' + cell);
+    }
+  }
+  for (const [name, frames] of clips) {
+    for (const { sheet, cell, ms } of frames) {
+      assert.ok(cell >= 0 && cell < manifest.atlases[sheet].frames.length, name);
+      assert.ok(ms > 0, name);
+    }
+  }
+});
+
+test('a greeting plays through the hand raise and return, then restores the selected activity', () => {
+  for (const fps of [24, 60]) {
+    const player = createPlayer(manifest);
+    const m = new Motion();
+    player.setActivity('ponder');
+    player.step(m.pose, ready);
+    assert.equal(player.observedPose, 'ponder');
+    assert.ok(player.perform('wave'));
+    const seen = new Set();
+    for (const p of run(m, 1.5, fps)) {
+      const frame = player.step(p, ready);
+      if (frame.name === 'wave') seen.add(frame.cell);
+    }
+    assert.deepEqual([...seen], manifest.atlases['dense-wave'].frames.map((_, i) => i));
+    assert.equal(player.observedPose, 'ponder');
+    assert.equal(player.setActivity('missing-clip'), false);
+  }
+});
+
+test('loading a new sheet keeps the last displayed pose until the new frame can be drawn', () => {
+  const player = createPlayer(manifest);
+  const m = new Motion();
+  player.step(m.pose, ready);
+  player.setActivity('browse-read');
+  for (const p of run(m, 1, 60)) assert.equal(player.step(p, () => false), null);
+  assert.equal(player.observedPose, 'stand');
+  assert.equal(player.step(m.step(.016), ready).sheet, 'work-feedback');
+  assert.equal(player.observedPose, 'browse-read');
+});
+
+test('locomotion turns into a mirrored walk cycle and faces forward after stopping', () => {
+  for (const direction of [-1, 1]) {
+    const player = createPlayer(manifest);
+    const m = new Motion();
+    player.setLocomotion('walk', direction);
+    const walk = run(m, 1.6).map(p => player.step(p, ready));
+    const steps = walk.filter(frame => frame.sheet === 'inbetween-walk');
+    assert.equal(new Set(steps.map(f => f.cell)).size, manifest.atlases['inbetween-walk'].frames.length);
+    assert.ok(steps.every(f => f.flip === (direction < 0)));
+    player.setLocomotion(null, 0);
+    const stop = run(m, .6).map(p => player.step(p, ready));
+    const turn = frames => frames.filter(f => f.sheet.startsWith('motion-turn')).map(f => f.cell);
+    assert.deepEqual([...new Set(turn(walk))], [...new Set(turn(stop))].reverse());
+    assert.equal(stop.at(-1).name, 'idle');
+    assert.equal(player.observedPose, 'stand');
+  }
+});
+
+test('grabbing interrupts a gesture and sleep holds the curled pose until wake finishes', () => {
+  const player = createPlayer(manifest);
+  const m = new Motion();
+  player.perform('dance');
+  m.grab(true);
+  assert.equal(player.step(m.step(.05), ready).name, 'drag');
+  m.grab(false);
+  assert.equal(player.step(m.step(.05), ready).name, 'land');
+  player.perform('sleep', value => m.sleep(value));
+  const frames = run(m, 4, 24).map(p => player.step(p, ready));
+  assert.equal(player.observedPose, 'sleep');
+  assert.equal(frames.at(-1).cell, manifest.atlases['inbetween-sleep'].frames.length - 1);
+  assert.deepEqual(frames.at(-1), frames.at(-20));
+  m.sleep(false);
+  assert.equal(player.step(m.step(.01), ready).name, 'wake');
+  player.setActivity(null);
+  assert.equal(player.step(m.step(.01), ready).name, 'wake');
+  for (const p of run(m, 2)) player.step(p, ready);
+  assert.equal(player.observedPose, 'stand');
+});
+
+test('reduced motion holds a representative pose and still blinks at rest', () => {
+  const player = createPlayer(manifest);
+  const m = new Motion(true);
+  player.perform('dance');
+  const cells = run(m, 1).map(p => player.step(p, ready).cell);
+  assert.equal(new Set(cells).size, 1);
+  player.setActivity(null);
+  const blink = [0, .5, 1, .5, 0].map(shut => player.step({ ...m.pose, shut }, ready).cell);
+  assert.deepEqual(blink, [0, 2, 1, 2, 0]);
 });

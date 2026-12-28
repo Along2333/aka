@@ -27,6 +27,18 @@ const paneTitles = {
   data: '人格与数据',
 };
 
+const whaleActions = [
+  ['吃饭', 'meal-break'], ['吃点心', 'eat'], ['偷吃', 'sneak'], ['伸懒腰', 'stretch'],
+  ['摇尾巴', 'tail-sway'], ['哼歌', 'hum'], ['玩令牌', 'token-game'],
+];
+// Only offer the built-in figure's own actions. Custom rigs keep their original vocabulary.
+const whaleButtons = new Set([
+  'stand', 'look', 'wave', 'dance', 'curtsy', 'browse-read', 'music-sway', 'ponder',
+  'neutral', 'happy', 'wink', 'surprised', 'angry', 'sad', 'sleepy', 'thinking',
+  'smug', 'pout', 'worried', 'flustered', 'scared', 'excited', 'confused',
+  'jump', 'turn', 'sit', 'sleep', 'walk', 'run', 'bow', 'peek', 'lower-head',
+  ...whaleActions.map(([, id]) => id),
+]);
 const actionGroups = [
   {
     title: '日常活动与互动',
@@ -181,14 +193,17 @@ document.addEventListener('keydown', e => {
   }
 });
 
-/* ---------- 渲染 77 种动作与表情 ---------- */
+/* ---------- 动作与表情 ---------- */
 function renderActions(filter = '') {
   const q = filter.trim().toLowerCase();
   const root = $('#actionsContainer');
   root.innerHTML = '';
+  const builtin = (currentPayload?.settings?.figureMode ?? 'dafeiyu') === 'dafeiyu';
   for (const group of actionGroups) {
-    const matched = group.items.filter(([zh, id]) =>
-      !q || zh.includes(q) || translateText(uiLang, zh).toLowerCase().includes(q) || id.includes(q)
+    const items = builtin && group === actionGroups[0] ? [...whaleActions, ...group.items] : group.items;
+    const matched = items.filter(([zh, id]) =>
+      (!builtin || whaleButtons.has(id)) &&
+      (!q || zh.includes(q) || translateText(uiLang, zh).toLowerCase().includes(q) || id.includes(q))
     );
     if (matched.length === 0) continue;
     const label = document.createElement('p');
@@ -309,7 +324,9 @@ function renderState(payload) {
     for(const key of ['postList','relationList','scheduleAdvice','dailyStatus']) $('#'+key).replaceChildren();
     $('#autoRhythm').checked=$('#capturePosts').checked=false;
   }
+  const previousFigure = currentPayload?.settings?.figureMode;
   currentPayload = payload;
+  if (previousFigure !== payload.settings.figureMode) renderActions($('#actionSearch').value);
   const s = payload.settings;
   const rawLanguage = typeof s.uiLanguage === 'string' ? s.uiLanguage : 'auto';
   if (domI18n && rawLanguage !== domI18n.raw) {

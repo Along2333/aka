@@ -611,7 +611,7 @@ function stepPhysics(dt) {
 let last = performance.now(), due = last;
 function frame(now) {
   if (now >= due - 0.5) {
-    const fps = ragdoll || walker || motion.active || near ? 60 : motion.awake ? 24 : 12;
+    const fps = ragdoll || walker || motion.active || actor.animating || near ? 60 : motion.awake ? 24 : 12;
     const interval = 1000 / fps;
     due = Math.max(due + interval, now + interval * 0.48);
     const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));

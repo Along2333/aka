@@ -24,10 +24,10 @@ PARTNER.md
 *.rig.*
 *.png
 !aka-pet/web/stickers/default/*.png
-!aka-pet/web/dafeiyu/*.png
 *.jpg
 *.jpeg
 *.webp
+!aka-pet/web/dafeiyu/*-512.webp
 *.gif
 aka-pet/web/original/
 aka-pet/web/live2d/

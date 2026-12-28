@@ -17,13 +17,15 @@
 2. 双击 **Aka.exe**，打开齿轮试试切换动作。离线互动无需账号、密钥或模型费用。macOS 与 Linux 的感知和操作后端在源码中，Windows 便携包不适用于这两个平台。
 3. 想聊天时进入 **模型与连接**，填写兼容 Chat Completions 的完整地址（例如 `https://api.example.com/v1/chat/completions`）、模型 ID 和服务所需的密钥，保存并连接。可选本机回环服务。聊天和后台思考都会向所选服务发送相关上下文，可能计费。先检查自主间隔与预算，按需授权工具。离线体验不用打开屏幕或文件权限。
 
-**版本怎么选？** 下方技术说明对应 main。[v0.6.1](docs/releases/v0.6.1.md) 有聊天偏好和作息，[v0.6.2 便携版](https://github.com/Along2333/aka/releases/tag/v0.6.2) 增加到期回访与阶段诊断。下载时以发行页中附有 ZIP 的版本为准。徽章统计发行资产下载次数，无法推算安装人数。
+**[v0.6.3 便携版](https://github.com/Along2333/aka/releases/tag/v0.6.3)** 更新了内置大肥鱼的全身动画。打开「动作与表情」试试吃饭、伸懒腰和摇尾巴。[更新日志](CHANGELOG.md)列出了各版变化。
 
 **升级或排错** 先从托盘退出，另存整个旧目录，包括 local-data。用新目录测试后退出，再迁移完整的 local-data。回退时用旧程序和配套备份。窗口空白先检查 WebView2、解压是否完整和写权限。只有聊天失败时，核对模型 ID、完整路径与服务额度，勿公开密钥。
 
-离线实录（全新档案，无模型）。左起为 v0.6.2 通过「动作与表情」切换招手、捧脸，v0.6.1 待机动画与中文设置页。
+左图是 v0.6.3 的招手、伸懒腰、吃饭、走路、跳舞和摇尾巴，中图是待机。两段动图均由内置渲染器离线生成。右图为同版「动作与表情」面板的离线预览。
 
-<img src="docs/media/actions.gif" width="170" alt="Wave and hands to cheeks · 招手与捧脸"> <img src="docs/media/idle.gif" width="170" alt="大肥鱼"> <img src="docs/media/settings.png" width="420" alt="Aka settings · 桌宠与外观">
+<img src="docs/media/actions.gif" width="170" alt="Wave, stretch, eat, walk and dance · 招手、伸懒腰、吃饭、走路和跳舞"> <img src="docs/media/idle.gif" width="170" alt="大肥鱼"> <img src="docs/media/settings.png" width="420" alt="Aka actions · 动作与表情">
+
+**素材致谢**　全身原画、动作序列和轮廓数据由 **YunYueSama** 提供，来自 [YunYueSama / codex-deepseek-pet](https://github.com/YunYueSama/codex-deepseek-pet)。Aka 适配了动作播放、移动和触摸，并制作了图标和预览。跑步使用加速的步行序列，部分指令共用近似姿势。[素材来源与完整许可](THIRD_PARTY_LICENSES.md#dafeiyu-animation)
 
 [UECA Frontier 设计文档](docs/UECA-Frontier.md)包含研究方向。可核查的实现包括[认知状态](aka-core/src/mind.rs)、[自主选择](aka-core/src/life.rs)和[承诺](aka-core/src/commitments.rs)。宿主负责权限和数据隔离，第三方素材需另行授权。
 
@@ -81,7 +83,7 @@
 <details>
 <summary><strong>睡眠预约、对话控制与本地续读</strong></summary>
 
-- **睡眠预约（`/sleep`）**：连接 Core 后，发送「今晚十一点半到明早八点保持上床睡觉」或 `/sleep 23:30 08:00`（以回执本地日期时间为准）。每个档案仅保留一次预约，新预约替换旧预约；`/sleep` 查看，`/sleep cancel` 取消，发送「起床」可提前结束。时段内重新打开 Aka 会恢复睡姿（床和被子仅用于内置形象），过期不补做，关闭状态不会自行启动；预约期间聊天、轻触和闹钟提醒不会叫醒大肥鱼。
+- **睡眠预约（`/sleep`）**：连接 Core 后，发送「今晚十一点半到明早八点保持上床睡觉」或 `/sleep 23:30 08:00`（以回执本地日期时间为准）。每个档案仅保留一次预约，新预约替换旧预约；`/sleep` 查看，`/sleep cancel` 取消，发送「起床」可提前结束。时段内重新打开 Aka 会恢复睡姿（内置形象会蜷身入睡），过期不补做，关闭状态不会自行启动；预约期间聊天、轻触和闹钟提醒不会叫醒大肥鱼。
 - **翻页与中断控制**：长回复自动翻页，鼠标悬停暂停、移开继续。回复过程中可暂停或插话；手动操作可中断桌面控制，已执行的操作无法撤销；后台思考只能调用受限工具。
 - **聊天检索与本地续读**：本地完整保留超出近期上下文的聊天原话，支持按来源、日期、发言者和文字检索。自动思考可续读本地资料并记录进度与摘录（离线时间不计作活动）。另包含档案检索、作息与关系控制、中断对话续接、异常退出恢复、阅读速度与桌面避让选项。
 

@@ -77,6 +77,11 @@ body {
   transform-origin: bottom center;
   transition: transform 0.24s var(--ease-apple);
 }
+.whale { position: relative; width: 100%; aspect-ratio: 8 / 9; pointer-events: none; }
+/* The 512px cells share a ground line near row 470. */
+.whale-frame { position: absolute; width: 134%; left: -17%; top: -13%; aspect-ratio: 1; transform-origin: 50% 92%; }
+.whale-frame canvas, .whale-frame svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.whale-shadow { position: absolute; bottom: 2%; left: 31%; width: 38%; height: 4%; background: #233374; border-radius: 50%; opacity: .16; }
 #actor svg { display: block; width: 100%; overflow: visible; pointer-events: none; }
 #actor [data-zone] { pointer-events: visiblePainted; cursor: grab; }
 #actor [data-zone]:active { cursor: grabbing; }

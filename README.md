@@ -17,13 +17,15 @@ Review and correct memories, then choose which tools to enable. Building a diffe
 2. Run **Aka.exe** and use the gear to explore actions. Offline play needs no account, API key or paid model. macOS and Linux sensing and control backends are in source only for this distribution.
 3. For chat, open **Model & Connection**. Enter a full compatible Chat Completions URL (e.g. `https://api.example.com/v1/chat/completions`), model ID and any required API key. Save and connect. A local loopback endpoint also works. Both chat and background reflection send context to the chosen provider and may incur charges. Review intervals and budgets first. Screen and file permissions are optional.
 
-**Which build?** Technical notes below track main. [v0.6.1](docs/releases/v0.6.1.md) covers chat preferences and routines. [v0.6.2 portable release](https://github.com/Along2333/aka/releases/tag/v0.6.2) covers due follow-ups and stage diagnostics. Check the tag attached to your ZIP. The downloads badge counts release assets, not people.
+**[Download v0.6.3](https://github.com/Along2333/aka/releases/tag/v0.6.3)** for the new full-body animations. Open the actions panel to try a meal, a stretch or a tail swish. See the [changelog](CHANGELOG.md) for earlier versions.
 
 **Upgrades and troubleshooting** Exit from the tray and back up the entire old folder including local-data. Try a clean extraction, quit, then migrate local-data as a unit. Roll back with the matching old program and backup. For a blank window, check WebView2, missing files and write access. If only chat fails, check endpoint path, model ID and quota without sharing credentials.
 
-Offline captures with fresh profiles and no model. From left to right, v0.6.2 switching poses via the actions panel (wave, hands to cheeks), v0.6.1 idle animation and v0.6.1 settings.
+The v0.6.3 offline renderer shows Dafeiyu waving, stretching, eating, walking, dancing and swishing her tail (left) and idling (center). The right image previews the actions panel in Chinese.
 
-<img src="docs/media/actions.gif" width="170" alt="Wave and hands to cheeks · 招手与捧脸"> <img src="docs/media/idle.gif" width="170" alt="大肥鱼"> <img src="docs/media/settings.png" width="420" alt="Aka settings · 桌宠与外观">
+<img src="docs/media/actions.gif" width="170" alt="Wave, stretch, eat, walk and dance · 招手、伸懒腰、吃饭、走路和跳舞"> <img src="docs/media/idle.gif" width="170" alt="大肥鱼"> <img src="docs/media/settings.png" width="420" alt="Aka actions · 动作与表情">
+
+**Artwork credits**　Full-body artwork, animation sequences and hit masks by **YunYueSama** from [YunYueSama / codex-deepseek-pet](https://github.com/YunYueSama/codex-deepseek-pet). Aka adapted playback, movement and touch interactions and created the icon and previews. Running uses faster walking frames. Some cues share poses. [Source and full license](THIRD_PARTY_LICENSES.md#dafeiyu-animation)
 
 [UECA Frontier](docs/UECA-Frontier.md) includes design goals. Inspect [state](aka-core/src/mind.rs), [autonomous choices](aka-core/src/life.rs) and [commitments](aka-core/src/commitments.rs) for implementation. Hosts must enforce permissions and data isolation. Third-party assets require separate rights.
 
@@ -79,7 +81,7 @@ Automatic reflection can schedule a follow-up across restarts. Due commitments m
 <details>
 <summary><strong>Bedtime Schedule, Conversation Controls & Local Reading</strong></summary>
 
-- **Bedtime (`/sleep`)**: With Core connected, send `/sleep 23:30 08:00` in desktop chat (check local dates/times in the confirmation). Each profile holds one interval; a new booking replaces the previous one. Use `/sleep` to inspect or `/sleep cancel` to cancel/wake early. Reopening Aka during the interval restores sleep (bed and quilt apply to the built-in figure); expired intervals are skipped, and bookings never launch a closed app. Chat, taps, and reminders keep scheduled sleep in place.
+- **Bedtime (`/sleep`)**: With Core connected, send `/sleep 23:30 08:00` in desktop chat (check local dates/times in the confirmation). Each profile holds one interval; a new booking replaces the previous one. Use `/sleep` to inspect or `/sleep cancel` to cancel/wake early. Reopening Aka during the interval restores sleep (the built-in character curls up); expired intervals are skipped, and bookings never launch a closed app. Chat, taps, and reminders keep scheduled sleep in place.
 - **Bubble Paging & Interruptions**: Long replies page automatically; hover to pause and move away to continue. You can pause an active reply, send follow-ups, or interrupt desktop control with manual input (actions already executed cannot be undone). Background reflection uses a restricted tool set.
 - **Transcript & Local Reading**: Local transcripts retain messages beyond the recent context window and are searchable by source, date, role, or text. Local reading resumes with excerpts and progress across restarts (offline time does not count as activity). Also includes profile search, routine controls, interrupted chat recovery, crash recovery, reading speed, and desktop avoidance.
 

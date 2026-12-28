@@ -1,159 +1,276 @@
-const sprite = (part, x, y, size) =>
-  `<image href="dafeiyu/${part}.png" x="${x}" y="${y}" width="${size}" height="${size}"/>`;
+// Whole-character frames and timings by YunYueSama. See THIRD_PARTY_LICENSES.md.
+import { poses } from './continuity.mjs';
 
-// Hit shapes follow their joints. Transparent padding in a texture must pass clicks through.
-const arm = (side, x) => `
-  <g id="arm${side}">
-    ${sprite('sleeve', x - 38, 200, 76)}
-    <ellipse data-zone="paw" cx="${x}" cy="239" rx="15" ry="32"/>
-  </g>`;
-const eye = (side, x, dir) => `
-  <g transform="translate(${x} 180) scale(${dir} 1)">
-    <g id="eye${side}">${sprite('eye', -27, -26, 52)}</g>
-    <path id="lid${side}" stroke="#251e3b" stroke-linecap="round" stroke-width="3.1" fill="none"/>
-  </g>`;
-const drawing = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 360" fill="transparent">
- <ellipse id="shadow" cx="151" cy="346" rx="83" ry="9" fill="#233374" opacity=".16"/>
- <g id="berth" stroke="#31476c" stroke-width="4" stroke-linejoin="round">
-  <rect x="15" y="230" width="288" height="113" rx="21" fill="#50759f"/>
-  <path d="M18 322V165Q18 144 36 144Q52 144 52 165V322Z" fill="#88c8ea"/>
-  <circle cx="35" cy="148" r="14" fill="#ffe4a7"/>
-  <rect x="23" y="243" width="276" height="80" rx="25" fill="#d8ebfb"/>
-  <rect x="22" y="176" width="137" height="101" rx="32" transform="rotate(-12 91 225)" fill="#fffaf3"/>
- </g>
- <g id="root">
-  <g id="tail">
-   ${sprite('tail', 161, 183, 146)}
-   <path data-zone="tail" d="M176 271Q253 289 250 246Q225 236 237 200L265 215L293 197Q307 231 273 249Q274 325 199 316Z"/>
-  </g>
-  <g id="hair">${sprite('hair', 12, 31, 271)}
-   <ellipse data-zone="body" cx="147" cy="204" rx="121" ry="83"/>
-  </g>
-  <g id="body">
-   ${sprite('dress', 52, 173, 193)}
-   <path data-zone="body" d="M110 199H187L197 244L235 281L219 310L188 325V345H107V325L64 300L60 279L98 245Z"/>
-  </g>
-  <g id="head">
-   ${sprite('head', 24, 0, 244)}
-   <ellipse data-zone="head" cx="148" cy="127" rx="89" ry="91"/>
-   <path data-zone="ear" d="M31 170L60 141L69 184L30 179ZM221 180L237 109L251 115L246 146L267 174L254 181Z"/>
-   <g id="face">
-    ${eye('L', 115, -1)}${eye('R', 181, 1)}
-    <g id="blush" fill="#ff7086"><ellipse cx="107" cy="196" rx="12" ry="6"/><ellipse cx="189" cy="196" rx="12" ry="6"/></g>
-    <g id="mouth"><path d="M138 200 Q148 198 158 200 Q157 215 148 215 Q139 215 138 200" fill="#ad4b57" stroke="#7f3746" stroke-width="1.6"/>
-     <path d="M141 208Q147 204 155 208Q148 220 141 208" fill="#ffaaa0"/></g>
-    <path id="lip" stroke="#853945" stroke-width="2.1" stroke-linecap="round" fill="none"/>
-   </g>
-  </g>
-  ${arm('L', 102)}${arm('R', 195)}
-  <path id="heart" fill="#ff759f" stroke="#fff" stroke-width="3" d="M0 18C-38-5-11-25 0-10C11-25 38-5 0 18Z"/>
-  <g id="sleep" stroke-linejoin="round" stroke="#fff" stroke-width="5" paint-order="stroke" font-family="sans-serif" font-weight="900" fill="#5986e0"><text font-size="23">z</text><text x="15" y="-14" font-size="30">Z</text></g>
-  <path id="star" d="M0-20Q3-2 15 0Q3 2 0 20Q-3 2-15 0Q-3-2 0-20" fill="#ffce58" stroke="#fff" stroke-width="2"/>
- </g>
- <g id="quilt" stroke="#304c78" stroke-width="4" stroke-linejoin="round">
-  <path d="M129 303Q158 260 166 216Q255 195 293 241Q307 265 298 315H135Z" fill="#6caee4"/>
-  <path d="M148 302Q182 249 184 215Q186 203 172 201Q159 201 158 213Q151 256 122 295Z" fill="#f1fbff"/>
-  <path d="M227 236Q227 263 252 260A20 20 0 1 1 227 236M273 252l4 9 10 3-10 4-4 10-4-10-10-4 10-3Z" fill="#ffedb9" stroke="none"/>
-  <path d="M16 305Q67 292 142 306T303 303V335H16Z" fill="#6286b4"/>
-  <path d="M24 336V347H47V336M270 336V347H293V336" fill="#42638d"/>
- </g>
-</svg>`;
+const aliases = new Map(Object.entries({
+  'gentle-wave': 'wave', 'palm-out': 'wave', 'gentle-cheer': 'happy',
+  'hands-to-cheeks': 'stretch', 'music-sway': 'hum', 'bright-expect': 'proud',
+  'browse-read': 'dictionary', 'browse-forum': 'review', 'watch-video': 'waiting',
+  'scroll-phone': 'review', 'write-diary': 'recheck', 'jot-note': 'recheck',
+  'type-comment': 'recheck', 'sip-tea': 'rest', 'peek-screen': 'peek',
+  'gentle-startle': 'surprise', 'soft-sigh': 'sad', 'worried-soft': 'sorry',
+  'lower-head': 'sorry', 'hand-to-chest': 'curtsy', 'reach-out': 'stretch',
+  look: 'shift', ponder: 'think', thinking: 'think', focus: 'review',
+  nod: 'understood', shake: 'protest', bow: 'curtsy', hop: 'jump', flap: 'jump',
+  twirl: 'tail-sway', spin: 'turn', surprised: 'surprise', flustered: 'shock',
+  dizzy: 'shock', smug: 'proud', angry: 'protest', shy: 'curtsy', blush: 'curtsy',
+  curious: 'peek', joy: 'happy', scared: 'shock', excited: 'happy', sigh: 'sad',
+  sleepy: 'rest', sit: 'rest', worried: 'sad', confused: 'think', neutral: 'idle',
+  '招手': 'wave', '吃饭': 'meal-break', '伸懒腰': 'stretch', '摇尾巴': 'tail-sway',
+}));
 
-const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
-const activityPose = {
-  'browse-read':'ponder', 'browse-forum':'look', 'watch-video':'look',
-  'scroll-phone':'look', 'jot-note':'ponder', 'write-diary':'ponder', 'sip-tea':'hands-to-cheeks',
-};
-const gestures = new Set(['wave', 'wink', 'bow', 'nod', 'shake', 'gentle-cheer', 'hands-to-cheeks',
-  'ponder', 'curtsy', 'surprised', 'flustered', 'dizzy', 'music-sway', 'dance', 'look', 'soft-sigh']);
-
-export function mount(container) {
-  container.innerHTML = drawing;
-  const svg = container.firstElementChild;
-  const parts = Object.fromEntries([...svg.querySelectorAll('[id]')].map(el => [el.id, el]));
-  function set(key, attr, value) {
-    if (parts[key].getAttribute(attr) !== value) parts[key].setAttribute(attr, value);
+// The source numbers its original drawings sparsely. Only the packed cell
+// index addresses both the WebP sheet and the corresponding 64x64 hit mask.
+export function sequences({ atlases, clips }) {
+  const result = new Map();
+  for (const [name, clip] of Object.entries(clips)) {
+    const frames = clip.frames.map(([sheet, original], index) => ({
+      sheet, cell: atlases[sheet].frames.indexOf(original), ms: clip.times[index],
+    }));
+    result.set(name, frames);
   }
-  const n = x => x.toFixed(2);
-  const pivot = (key, x, y, angle, sx=1, sy=1, dx=0, dy=0) =>
-    set(key, 'transform', `translate(${n(x+dx)} ${n(y+dy)}) rotate(${n(angle)}) scale(${n(sx)} ${n(sy)}) translate(${-x} ${-y})`);
-  const show = (key, value) => set(key, 'opacity', n(clamp(value, 0, 1)));
-  let requested, observed="unknown";
-  let gait, facing = 0, roll = 0, drag = 0, activity, gesture, started = 0, now = 0;
+  const idle = result.get('idle')[0];
+  result.set('wink', [0, 2, 1, 2, 0].map((cell, i) => ({
+    ...idle, cell, ms: [80, 65, 115, 65, 80][i],
+  })));
+  result.set('rest', result.get('sleep').slice(0, 8));
+  for (const side of ['left', 'right']) {
+    // The turn sheets start facing sideways and finish facing the viewer.
+    const stop = result.get('stop-' + side);
+    result.set('start-' + side, stop.slice().reverse());
+  }
+  result.set('turn', [...result.get('start-right'), ...result.get('stop-right')]);
+  for (const gait of ['walk', 'run']) {
+    const cycle = result.get('right').map(f => ({ ...f, ms: gait === 'run' ? f.ms / 1.55 : f.ms }));
+    result.set(gait, [...result.get('start-right'), ...cycle, ...result.get('stop-right')]);
+  }
+  return result;
+}
+
+const moods = new Set(['wave', 'joy', 'sad', 'blush', 'curious', 'hop', 'twirl']);
+const resolve = name => aliases.get(name) ?? name;
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+
+export function createPlayer(manifest) {
+  const clips = sequences(manifest);
+  let base, gesture, gait, direction, sleeping = false, held = false;
+  let current, index = 0, elapsed = 0, last = 0, lastPlay = 0;
+  let observed = 'unknown', nextShift = 6;
+
+  function start(name, loop = false, hold = false) {
+    current = { name, frames: clips.get(name), loop, hold };
+    index = elapsed = 0;
+  }
+  function resume() {
+    if (gait) start(direction, true);
+    else if (base) start(resolve(base), base === 'music-sway', true);
+    else start('idle', true);
+  }
+  function play(name) {
+    gesture = name;
+    start(resolve(name));
+  }
+  function finish() {
+    if (current.loop) index = 0;
+    else if (current.hold) {
+      index = current.frames.length - 1;
+      elapsed = 0;
+    } else {
+      gesture = null;
+      resume();
+    }
+  }
+  start('idle', true);
+
   return {
-    setLocomotion(mode, direction) { gait = mode; facing = direction; },
-    setRagdoll(angle) { roll = angle; },
-    setDragVelocity(vx) { drag = clamp(vx * .012, -18, 18); },
-    get observedPose(){return observed;},
-    supportsPose(name){return ['stand','sleep'].includes(name)||gestures.has(activityPose[name]||name);},
+    get observedPose() { return observed; },
+    get animating() {
+      return current.name !== 'idle' && !(current.hold && index === current.frames.length - 1);
+    },
+    supportsPose(name) {
+      return name === 'stand' || name === 'sleep' || clips.has(resolve(name));
+    },
+    setLocomotion(mode, facing) {
+      const previous = direction;
+      gait = mode;
+      gesture = null;
+      if (gait) {
+        direction = facing < 0 ? 'left' : 'right';
+        start('start-' + direction);
+      } else if (previous) {
+        start('stop-' + previous);
+        direction = null;
+      }
+    },
     setActivity(name) {
-      requested=name;
-      if (Object.hasOwn(activityPose,name)) name=activityPose[name];
-      if (name && !gestures.has(name)) { activity = null; return false; }
-      activity = name;
+      if (name && !clips.has(resolve(name))) return false;
+      base = poses.has(name) ? name : null;
+      gesture = null;
+      if (current.name === 'wake' && (!name || base)) return true;
+      if (!sleeping && !held && !gait) {
+        if (name && !base) play(name);
+        else if (!base || current.name !== resolve(base) || !current.hold) resume();
+      }
       return true;
     },
     perform(name, sleep) {
       if (name === 'sleep') { sleep(true); return true; }
-      if (!gestures.has(name)) return false;
-      gesture = name;
-      started = now;
+      if (!clips.has(resolve(name))) return false;
+      if (!sleeping && !held && !gait) play(name);
       return true;
     },
+    step(p, ready) {
+      const dt = last ? clamp(p.time - last, 0, .1) : 0;
+      last = p.time;
+      const fresh = lastPlay !== p.playId;
+      lastPlay = p.playId;
+      if (p.asleep !== sleeping) {
+        sleeping = p.asleep;
+        gesture = base = null;
+        start(sleeping ? 'sleep' : 'wake', false, sleeping);
+      } else if (p.held !== held) {
+        gesture = null;
+        start(p.held ? 'drag' : 'land', false, p.held);
+      } else if (!sleeping && !held && !gait && !gesture) {
+        if (fresh && moods.has(p.action) && current.name !== 'wake') play(p.action);
+        else if (!base && current.name === 'idle' && !p.reduced && !p.speaking && p.time >= nextShift) {
+          nextShift = p.time + 7;
+          start('shift');
+        }
+      }
+      held = p.held;
+      const speed = gait === 'run' && current.name === direction ? 1.55 : 1;
+      if (!ready(current.frames[index].sheet)) return null;
+      elapsed += dt * 1000 * speed;
+      while (elapsed >= current.frames[index].ms) {
+        elapsed -= current.frames[index].ms;
+        if (++index === current.frames.length) finish();
+      }
+      let frame = current.frames[index];
+      if (p.reduced && current.name !== 'idle') {
+        const lastFrame = current.frames.length - 1;
+        frame = current.frames[current.hold ? lastFrame : Math.floor(lastFrame / 2)];
+      }
+      if (current.name === 'idle') {
+        frame = { ...frame, cell: p.shut >= .7 ? 1 : p.shut >= .28 ? 2 : 0 };
+      }
+      if (!ready(frame.sheet)) return null;
+      const transition = current.name === 'wake' || current.name.startsWith('stop-') || current.name === 'land';
+      observed = held || gait || gesture || transition ? 'busy' : sleeping ? 'sleep' : base || 'stand';
+      return { ...frame, name: current.name, flip: current.name === 'left' };
+    },
+  };
+}
+
+const url = file => new URL('dafeiyu/' + file, import.meta.url);
+const zones = ['body', 'head', 'ear', 'tail', 'paw'];
+
+// Coordinates are in the unmirrored source cell. The overlay and canvas
+// share a transform, so turning around also moves the clickable silhouette.
+function zone(sheet, cell, x, y) {
+  if (sheet === 'inbetween-sleep' && cell >= 9) return x < 33 ? 'head' : 'body';
+  if (sheet === 'inbetween-walk') {
+    if (x < 18 && y > 30) return 'tail';
+    return y < 33 ? 'head' : 'body';
+  }
+  if (sheet === 'dense-wave' && x >= 15 && x <= 25 && y > [39,35,31,28,26,25,26,27,29,32,35,39][cell] - 3 && y < 46) return 'paw';
+  if (x >= 43 && y >= 41) return 'tail';
+  if (y >= 21 && y < 30 && (x < 21 || x > 40)) return 'ear';
+  if (y < 34) return 'head';
+  if (y <= 46 && x >= 18 && x <= 43 && (x <= 27 || x >= 34)) return 'paw';
+  return 'body';
+}
+
+export function hitPaths(masks, offset, sheet, cell) {
+  const paths = Object.fromEntries(zones.map(key => [key, '']));
+  const start = (offset + cell) * 512;
+  for (let y = 0; y < 64; y++) {
+    let from = 0, previous;
+    for (let x = 0; x <= 64; x++) {
+      const filled = x < 64 && (masks[start + y * 8 + (x >> 3)] & (1 << (x & 7)));
+      const key = filled ? zone(sheet, cell, x, y) : null;
+      if (key === previous) continue;
+      if (previous) paths[previous] += `M${from} ${y}H${x}v1H${from}Z`;
+      previous = key;
+      from = x;
+    }
+  }
+  return paths;
+}
+
+export async function mount(container) {
+  const [manifest, masks] = await Promise.all([
+    fetch(url('manifest.v4.json')).then(r => r.json()),
+    fetch(url('hitmasks.bin')).then(r => r.arrayBuffer()).then(b => new Uint8Array(b)),
+  ]);
+  const player = createPlayer(manifest);
+  const cache = new Map();
+  function sheet(name) {
+    let image = cache.get(name);
+    if (image) cache.delete(name);
+    else {
+      image = new Image();
+      image.src = url(name + '-512.webp').href;
+    }
+    cache.set(name, image);
+    // Keep the neutral pose available when a one-shot animation ends.
+    if (cache.size > 4) cache.delete([...cache.keys()].find(key => key !== 'idle-front'));
+    return image;
+  }
+  await sheet('idle-front').decode();
+  const ready = name => {
+    const img = sheet(name);
+    return img.complete && img.naturalWidth > 0;
+  };
+  const root = document.createElement('div');
+  root.className = 'whale';
+  root.innerHTML = `<div class="whale-shadow"></div>
+    <div class="whale-frame">
+      <canvas width="512" height="512"></canvas>
+      <svg viewBox="0 0 64 64" fill="transparent" xmlns="http://www.w3.org/2000/svg">
+        ${zones.map(key => `<path data-zone="${key}"/>`).join('')}
+      </svg>
+    </div>`;
+  const body = root.querySelector('.whale-frame');
+  const shadow = root.querySelector('.whale-shadow');
+  const ctx = root.querySelector('canvas').getContext('2d');
+  const targets = [...root.querySelectorAll('[data-zone]')];
+  let roll = 0, drag = 0, displayed = -1;
+  container.replaceChildren(root);
+  return {
+    supportsPose: player.supportsPose,
+    setActivity: player.setActivity,
+    perform: player.perform,
+    setLocomotion: player.setLocomotion,
+    get observedPose() { return player.observedPose; },
+    get animating() { return player.animating; },
+    setRagdoll(angle) { roll = angle; },
+    setDragVelocity(vx) { drag = clamp(vx * .012, -18, 18); },
     draw(p) {
-      now = p.time;
-      if (p.asleep) activity = null;
-      if (p.asleep || p.held || now - started >= 1.6) gesture = null;
-      observed=p.held||gait||gesture?'busy':p.asleep?'sleep':activity?requested:'stand';
-      const age = now - started;
-      const t = p.reduced ? 0 : now;
-      const amount = gesture ? Math.min(1, age * 6, (1.6 - age) * 5) : 1;
-      const act = name => !p.asleep && !p.held && (gesture || activity) === name ? amount : 0;
-      const sway = Math.sin(t * 6) * (act('dance') + act('music-sway'));
-      const step = gait ? Math.sin(t * (gait === 'run' ? 15 : 9)) : 0;
-      const bow = act('bow') + act('curtsy') + act('soft-sigh') * .6;
-      const tuck = act('hands-to-cheeks');
-      const cheer = act('gentle-cheer');
-      const wave = Math.max(p.wave, act('wave') * (1 + .12 * Math.sin(t * 15)));
-      const ponder = act('ponder');
-      const bob = p.bob * .42 + 7 * bow + 4 * act('nod') * Math.sin(9*t);
-      const tilt = p.tilt + 6*sway - 5*ponder + 9*act('dizzy')*Math.sin(t*9);
-      const height = p.height + 5*Math.abs(step) + 6*Math.abs(sway) + act('surprised')*9;
-      pivot('root',148,342,roll - drag + facing*3 + 2*step,1+p.squash*.025,1-p.squash*.04-.055*p.sleep,0,-height);
-      show('berth',p.sleep);
-      show('quilt',p.sleep);
-      if (p.asleep) {
-        const breath = 1.5*Math.sin(t*1.9);
-        set('root','transform', 'translate(108 '+n(209+breath)+') rotate(-73) scale(.68) translate(-148 -143)');
+      const frame = player.step(p, ready);
+      if (!frame) return;
+      const { sheet: name, cell, flip } = frame;
+      if (frame.name.startsWith('start-') || frame.name === 'walk' || frame.name === 'run') {
+        sheet('inbetween-walk');
       }
-      pivot('shadow',151,346,0,1-height*.006,1);
-      show('shadow',.16-height*.003);
-      pivot('tail',204,296,p.tail*.52+step*7+drag+4*sway,1,1,0,bob*.4);
-      pivot('hair',148,111,tilt*.56 + p.scarf*.27 + step*3,1,1,0,bob);
-      pivot('body',148,344,step*2,1,1-.003*bob);
-      pivot('head',148,210,tilt,1,1,p.lookX*3 + 6*act('shake')*Math.sin(15*t),bob);
-      pivot('armL',102,214, -24 + 159*wave + 180*cheer + 207*tuck + 16*step - p.lift*45 + 10*sway,1,1,-9*wave,bob*.5 + 33*tuck);
-      pivot('armR',195,214, 24 - 180*cheer - 207*tuck - 239*ponder - 16*step + p.lift*45 + 10*sway,1,1,-2*ponder,bob*.5 + 33*tuck+29*ponder);
-      pivot('face',148,180,0,1,1,p.lookX*2+act('look')*3*Math.sin(t*3),p.lookY*1.5);
-      for (const side of ['L','R']) {
-        const closed = clamp(Math.max(p.shut, cheer, bow, side === 'L' ? act('wink') : 0),0,1);
-        pivot('eye'+side,0,0,0,1,1-closed,p.lookX*(side==='L'?-1:1),0);
-        show('eye'+side,(1-closed)*3);
-        set('lid'+side,'d',`M-15 1Q0 ${n(12-30*Math.max(p.smile,cheer,act('wink')))} 15 1l4 -3`);
-        show('lid'+side,(closed-.58)*3);
+      const { offset, columns } = manifest.atlases[name];
+      if (displayed !== offset + cell) {
+        const x = cell % columns * 512;
+        const y = Math.floor(cell / columns) * 512;
+        ctx.clearRect(0, 0, 512, 512);
+        ctx.drawImage(sheet(name), x, y, 512, 512, 0, 0, 512, 512);
+        const paths = hitPaths(masks, offset, name, cell);
+        for (const el of targets) el.setAttribute('d', paths[el.dataset.zone]);
+        displayed = offset + cell;
       }
-      show('blush',.45*Math.max(p.blush,tuck,act('flustered')));
-      const mouth = Math.max(p.mouth,cheer*.72,act('surprised')*.8);
-      pivot('mouth',148,200,0,1,Math.max(.01,mouth));
-      show('mouth',mouth*5);
-      show('lip',1-mouth*5);
-      set('lip','d', p.sad>.4 ? 'M141 204Q148 197 155 204' : 'M141 200Q148 206 155 200');
-      for (const [key, strength, x, y] of [['heart',Math.max(tuck,p.blush),252,66],['sleep',p.sleep,236,72],['star',Math.max(cheer,p.smile-p.blush),49,92]]) {
-        set(key,'transform',`translate(${x} ${n(y+4*Math.sin(t*3))}) rotate(${n(10*Math.sin(t*2))})`);
-        show(key,strength);
-      }
+      const rest = frame.name === 'idle';
+      const height = frame.name === 'jump' ? 0 : p.height;
+      const breath = p.reduced ? 0 : p.asleep ? Math.sin(p.time * 1.9) : p.bob;
+      const tilt = roll - drag + (rest ? p.tilt * .5 + p.lookX * 1.5 : 0);
+      const scale = 1 - .0025 * breath - .025 * p.squash;
+      body.style.transform = `translateY(${-height / 4.3}%) rotate(${tilt}deg) scale(${flip ? -1 : 1},${scale})`;
+      shadow.style.opacity = String(Math.max(0, .16 - height * .003));
     },
     hit(element) { return element?.closest('[data-zone]')?.dataset.zone ?? null; },
-    destroy() { svg.remove(); },
+    destroy() { root.remove(); cache.clear(); },
   };
 }

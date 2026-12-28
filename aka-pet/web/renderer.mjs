@@ -35,6 +35,7 @@ export async function desktopRenderer(container, initialMode = 'dafeiyu') {
     draw(pose) { renderer.draw(pose); },
     hit(element) { return renderer.hit(element); },
     supportsPose(name){return renderer.supportsPose(name);},
+    get animating(){return renderer.animating ?? false;},
     get observedPose(){return renderer.observedPose;},
     get perform() { return renderer.perform; },
     get setListening() { return renderer.setListening; },
@@ -74,12 +75,13 @@ export async function desktopRenderer(container, initialMode = 'dafeiyu') {
 }
 
 // A skin owns its art, hit regions and bone mapping. Shared channels live in motion.mjs.
-export function createRenderer(container, mount = dafeiyu) {
+export function createRenderer(container, mount) {
   let skin = mount(container);
   return {
     draw(pose) { skin.draw(pose); },
     hit(element) { return skin.hit(element); },
     supportsPose(name){return skin.supportsPose?.(name)??false;},
+    get animating(){return skin.animating ?? false;},
     get observedPose(){return skin.observedPose;},
     get perform() { return skin.perform; },
     get setListening() { return skin.setListening; },
