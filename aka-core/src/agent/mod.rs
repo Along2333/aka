@@ -371,7 +371,7 @@ mod tests {
     #[tokio::test]
     async fn run_terminal_command_executes_and_bounds_output() {
         let res = run_terminal_command("echo aka_terminal_ok", None, 10).await;
-        assert_eq!(res["ok"], true);
+        assert_eq!(res["ok"], true, "terminal result: {res}");
         assert_eq!(res["timed_out"], false);
         assert!(res["stdout"]
             .as_str()

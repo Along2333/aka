@@ -65,23 +65,27 @@ test('scheduled reflection records only bounded failure metadata', {timeout:9000
   for(const key of Object.keys(env)) delete process.env[key];
   process.env.AKA_AGENT_TOOLS='1';
   t.after(()=>{delete process.env.AKA_AGENT_TOOLS;Object.assign(process.env,env)});
-  const results=await Promise.allSettled(Object.entries(cases).map(async ([name,expected])=>{
+  async function runCase([name,expected]) {
     const dir=join(root,name), file=join(dir,'dialogue.sqlite3');
     const activity=Promise.withResolvers();
     const start=()=>openCore(exe,dir,{name,url:'http://127.0.0.1:'+server.address().port+'/chat/completions',apiKey:marker},activity.resolve);
     let core=start();
+    async function call(command) {
+      try { return await core.call(command) }
+      catch (error) { throw new Error(`${name}/${command.op}: ${error.message}`, {cause:error}) }
+    }
     try {
-      await core.call({op:'memory',action:'persona',text:'fixture'});
-      await core.call({op:'autonomy',session:'desktop',seconds:60,quietFrom:'00:00',quietUntil:'00:00',dailyBudget:1,sharing:name!=="boundary"});
+      await call({op:'memory',action:'persona',text:'fixture'});
+      await call({op:'autonomy',session:'desktop',seconds:60,quietFrom:'00:00',quietUntil:'00:00',dailyBudget:1,sharing:name!=="boundary"});
     } finally { await core.close() }
     const seed=new DatabaseSync(file);
     try { seed.exec("UPDATE autonomy SET body=json_set(body,'$.revisit',1)") } finally { seed.close() }
     core=start();
     try {
-      await core.call({op:'daily',session:'desktop',action:{op:'pulse',awake:true,available:true,pose:'stand'}});
+      await call({op:'daily',session:'desktop',action:{op:'pulse',awake:true,available:true,pose:'stand'}});
       const timeout=AbortSignal.timeout(45000);
       await Promise.race([activity.promise,new Promise((_,reject)=>timeout.onabort=()=>reject(Error(name)))]);
-      assert.equal(await core.call({op:'inbox'}),null);
+      assert.equal(await call({op:'inbox'}),null);
     } finally { await core.close() }
     const db=new DatabaseSync(file,{readOnly:true});
     try {
@@ -98,6 +102,13 @@ test('scheduled reflection records only bounded failure metadata', {timeout:9000
       const [stage,error,http,finish,requests=1]=expected;
       assert.deepEqual(JSON.parse(detail),{stage,error,http,finish,requests},name);
     } finally { db.close() }
-  }));
+  }
+  // Each case starts two Core processes in sequence and opens its own database.
+  const entries=Object.entries(cases);
+  const parallel=4;
+  const results=[];
+  for(let i=0;i<entries.length;i+=parallel) {
+    results.push(...await Promise.allSettled(entries.slice(i,i+parallel).map(runCase)));
+  }
   for(const result of results) if(result.status==='rejected') throw result.reason;
 });
