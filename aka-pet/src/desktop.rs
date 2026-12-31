@@ -312,6 +312,12 @@ extern "system" {
         pv_attribute: *const std::ffi::c_void,
         cb_attribute: u32,
     ) -> i32;
+    fn DwmGetWindowAttribute(
+        hwnd: isize,
+        dw_attribute: u32,
+        pv_attribute: *mut std::ffi::c_void,
+        cb_attribute: u32,
+    ) -> i32;
 }
 
 /// Enable crisp Windows 11 DWM rounded corners with no system white border line (no-op on macOS/Linux).
@@ -541,6 +547,32 @@ pub fn get_spatial_state(window: Window) -> Result<Value, String> {
     spatial_snapshot(&window)
 }
 
+pub fn ensure_on_screen(window: &Window) {
+    let Ok(pos) = window.outer_position() else { return };
+    let Ok(size) = window.outer_size() else { return };
+    let cx = pos.x + (size.width / 2) as i32;
+    let cy = pos.y + (size.height / 2) as i32;
+    let Some(monitor) = window
+        .monitor_from_point(cx as f64, cy as f64)
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+    else {
+        return;
+    };
+    let b = monitor.work_area();
+    let (pad_x, pad_top) = visible_padding(size.width, size.height);
+    let min_x = b.position.x - pad_x;
+    let max_x = b.position.x + b.size.width as i32 - size.width as i32 + pad_x;
+    let min_y = b.position.y - pad_top;
+    let max_y = b.position.y + b.size.height as i32 - size.height as i32;
+    let nx = if min_x <= max_x { pos.x.clamp(min_x, max_x) } else { min_x };
+    let ny = if min_y <= max_y { pos.y.clamp(min_y, max_y) } else { min_y };
+    if nx != pos.x || ny != pos.y {
+        let _ = window.set_position(PhysicalPosition::new(nx, ny));
+    }
+}
+
 #[tauri::command]
 pub fn move_window(window: Window, x: i32, y: i32) -> Result<(), String> {
     let pos = PhysicalPosition::new(x, y);
@@ -719,6 +751,7 @@ pub fn avoidance_area(window:Window)->Result<Value,String>{
         extern "system"{
             fn GetGUIThreadInfo(id:u32,info:*mut Gui)->i32;
             fn GetWindowInfo(hwnd:*mut c_void,info:*mut Info)->i32;
+            fn IsZoomed(hwnd:*mut c_void)->i32;
             fn ClientToScreen(hwnd:isize,pt:*mut Point)->i32;
             fn GetClassNameW(hwnd:*mut c_void,text:*mut u16,n:i32)->i32;
             fn GetWindowThreadProcessId(hwnd:*mut c_void,pid:*mut u32)->u32;
@@ -730,8 +763,31 @@ pub fn avoidance_area(window:Window)->Result<Value,String>{
         let len=GetClassNameW(fg,name.as_mut_ptr(),64);
         let class=String::from_utf16_lossy(&name[..len.max(0) as usize]);
         if tid==0 || pid==std::process::id() || matches!(class.as_str(),"Progman"|"WorkerW"|"Shell_TrayWnd"|"Shell_SecondaryTrayWnd"){return Ok(state)}
-        let mut info=Info{size:std::mem::size_of::<Info>() as u32,..Default::default()};
-        if GetWindowInfo(fg,&mut info)!=0 {state["foreground"]=json!(info.rect);}
+        let mut rect = [0i32; 4];
+        let has_dwm = DwmGetWindowAttribute(
+            fg as isize,
+            9, // DWMWA_EXTENDED_FRAME_BOUNDS: excludes invisible Win11 shadow borders
+            rect.as_mut_ptr() as *mut c_void,
+            std::mem::size_of::<[i32; 4]>() as u32,
+        ) == 0;
+        let has_rect = if has_dwm {
+            true
+        } else {
+            let mut info=Info{size:std::mem::size_of::<Info>() as u32,..Default::default()};
+            if GetWindowInfo(fg,&mut info)!=0 { rect = info.rect; true } else { false }
+        };
+        if has_rect {
+            // Regular maximized windows (WS_MAXIMIZE) must not trigger fullscreen hide.
+            if IsZoomed(fg) != 0 {
+                if let (Some(wy), Some(wh)) = (state["workTop"].as_i64(), state["workH"].as_i64()) {
+                    let work_bottom = (wy + wh) as i32;
+                    if rect[3] > work_bottom {
+                        rect[3] = work_bottom;
+                    }
+                }
+            }
+            state["foreground"]=json!(rect);
+        }
         let mut gui=Gui{size:std::mem::size_of::<Gui>() as u32,..Default::default()};
         if GetGUIThreadInfo(tid,&mut gui)!=0 && gui.caret!=0 {
             let mut p=Point{x:gui.rect[0],y:gui.rect[1]};

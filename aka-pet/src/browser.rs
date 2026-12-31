@@ -705,8 +705,16 @@ fn dispatch_browser_tool(app: &AppHandle, profile_dir: &PathBuf, tool: &str, arg
             emit_status(app, "正在查看页面…");
             emit_act(app, "browse-read");
             match get_open_browser(app) {
-                Ok(win) => eval_json(&win, SNAPSHOT_JS)
-                    .unwrap_or_else(|e| json!({"ok": false, "error": e})),
+                Ok(win) => {
+                    let mut snapshot = eval_json(&win, SNAPSHOT_JS)
+                        .unwrap_or_else(|e| json!({"ok": false, "error": e}));
+                    if let Some(fields) = snapshot.as_object_mut() {
+                        fields.remove("noPage");
+                    }
+                    snapshot
+                }
+                Err(v) if v["error"] == "browser_not_open" =>
+                    json!({"ok":false,"error":"browser_not_open","noPage":true}),
                 Err(v) => v,
             }
         }

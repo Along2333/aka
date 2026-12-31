@@ -21,11 +21,6 @@ pub struct Daily {
     relations: Vec<Value>,
     stopped: Vec<String>,
 }
-pub fn init(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS daily_preferences(session TEXT PRIMARY KEY,body TEXT NOT NULL)",
-    )
-}
 fn load(db: &Connection, session: &str) -> Result<Daily, &'static str> {
     let body: Option<String> = db
         .query_row(
@@ -441,7 +436,7 @@ impl Dialogues {
             let enter =
                 due && !policy.sleeping && !recent && now.timestamp() >= policy.manual_until;
             if enter || (!due && policy.scheduled_rest) {
-                policy = self.update_policy(|p| {
+                policy = self.update_policy_from("daily", now.timestamp(), |p| {
                     if !due && p.scheduled_rest {
                         p.sleeping = false;
                         p.scheduled_rest = false;

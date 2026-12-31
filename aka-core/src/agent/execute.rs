@@ -10,6 +10,8 @@ pub async fn execute_tool(
     store: &mut Store,
     alarms: &mut AlarmStore,
     context: &mut Context,
+    pursuing: Option<&str>,
+    activity: Option<&str>,
 ) -> (String, Option<String>) {
     if let Some(b) = bridge {
         let notify = match name {
@@ -107,7 +109,17 @@ pub async fn execute_tool(
                             "messageId":m["id"],"occurredAt":m["ts"],"evidence":"inference"})),
                         (None,None) => None,
                     };
-                    mind.apply_sourced(store, Action::Remember { text, supersedes:None }, Some(context.revision),source)
+                    let supersedes = args["supersedes"].as_str().map(str::to_owned);
+                    if let Some(old) = &supersedes {
+                        let shown = context.data.as_ref().is_some_and(|d|
+                            crate::mind::correction_targets(d).contains(old.as_str()));
+                        let current = source.as_ref().is_some_and(|s| s["evidence"] == "user_quote"
+                            && context.current_message.as_ref().is_some_and(|m| m["id"] == s["messageId"]));
+                        if !shown || !current || !context.visibility.active.contains(old) {
+                            return Err("invalid_correction_source");
+                        }
+                    }
+                    mind.apply_sourced(store, Action::Remember { text, supersedes }, Some(context.revision),source,pursuing)
                 })();
                 match saved {
                     Ok(saved) => {
@@ -147,7 +159,7 @@ pub async fn execute_tool(
             }
         }
         "memory_plan_list" => match mind.apply(store, Action::Plans {}, None) {
-            Ok(plans) => json!({ "ok": true, "plans": plans }),
+            Ok(_) => json!({ "ok": true, "plans": {"intentions":mind.intentions(&context.visibility)} }),
             Err(e) => json!({ "ok": false, "error": e }),
         },
         "memory_plan_update" => {
@@ -196,7 +208,24 @@ pub async fn execute_tool(
                 Err(e) => json!({ "ok": false, "error": e }),
             }
         }
-        "alarm_list" => json!({ "ok": true, "alarms": alarms.list() }),
+        "alarm_list" => match alarms.read() {
+            Ok(data) => {
+                let changes = &context.data.as_ref().unwrap_or(&Value::Null)["agency"]["changesOldestFirst"];
+                let receipts = data.receipts(changes, &context.visibility);
+                let mut pending = data.list();
+                for alarm in pending.as_array_mut().into_iter().flatten() {
+                    if !context.visibility.line(alarm["label"].as_str().unwrap_or("")) {
+                        alarm.as_object_mut().unwrap().remove("label");
+                    }
+                }
+                // Ephemeral evidence for the same turn, never stored in the action log.
+                if let Some(ctx) = context.data.as_mut() {
+                    ctx["pendingAtLastAlarmQuery"] = pending.clone();
+                }
+                json!({ "ok": true, "alarms": pending, "alarmDisplayReceipts": receipts })
+            },
+            Err(e) => json!({ "ok": false, "error": e }),
+        },
         "alarm_cancel" => {
             let id = args["id"].as_str().unwrap_or("").trim();
             if id.is_empty() {
@@ -357,12 +386,13 @@ pub async fn execute_tool(
                     cert,
                     args["evidence"].as_str().map(str::to_owned),
                     args["supersedes"].as_str().map(str::to_owned),
+                    pursuing,
                     now,
                 ) {
                     Ok(lesson) => match st.commit(store, rev) {
                         Ok(new_rev) => {
                             context.revision = new_rev;
-                            json!({ "ok": true, "lesson": lesson, "revision": new_rev })
+                            json!({ "ok": true, "lesson": lesson.current(), "revision": new_rev })
                         }
                         Err(e) => json!({ "ok": false, "error": e }),
                     },
@@ -395,7 +425,7 @@ pub async fn execute_tool(
                     Ok(lesson) => match st.commit(store, rev) {
                         Ok(new_rev) => {
                             context.revision = new_rev;
-                            json!({ "ok": true, "lesson": lesson, "revision": new_rev })
+                            json!({ "ok": true, "lesson": lesson.current(), "revision": new_rev })
                         }
                         Err(e) => json!({ "ok": false, "error": e }),
                     },
@@ -405,6 +435,9 @@ pub async fn execute_tool(
             }
         }
         "project_update" => {
+            if !context.visibility.allows(&args.to_string()){return (json!({"ok":false,"error":"hidden_content"}).to_string(),None)}
+            let checklist = args.get("steps");
+            let status = args["status"].as_str().unwrap_or("active");
             let now = match store.local_time(chrono::Utc::now()) {
                 Ok(t) => t,
                 Err(e) => return (json!({"ok": false, "error": e}).to_string(), None),
@@ -414,51 +447,24 @@ pub async fn execute_tool(
                     args["id"].as_str(),
                     args["title"].as_str().unwrap_or(""),
                     args["motivation"].as_str().unwrap_or(""),
-                    if args["status"]=="done" && args["steps"].is_array() {"active"} else {args["status"].as_str().unwrap_or("active")},
+                    if checklist.is_some() && status=="done" {"active"} else {status},
                     args["progress_note"].as_str().map(str::to_owned),
                     args["next_step"].as_str().map(str::to_owned),
+                    pursuing,
+                    activity,
                     now,
-                ) {
-                    Ok(mut project) => {
-                        if !context.visibility.allows(&args.to_string()) || args.get("steps").is_some_and(|v| !v.is_array() || v.as_array().is_some_and(Vec::is_empty)) {
-                            return (json!({"ok":false,"error":"invalid_project_step"}).to_string(),None);
+                ).and_then(|project| {
+                    let Some(steps)=checklist else{return Ok(project)};
+                    if status=="done" { st.projects.iter_mut().find(|p|p.id==project.id).unwrap().status="done".into(); }
+                    st.set_steps(&project.id,steps,args["next_step"].is_string())
+                }) {
+                    Ok(project) => match st.commit(store, rev) {
+                        Ok(new_rev) => {
+                            context.revision = new_rev;
+                            json!({ "ok": true, "project": project, "revision": new_rev })
                         }
-                        if let Some(raw_steps) = args.get("steps").filter(|v| v.is_array()) {
-                            match serde_json::from_value::<Vec<crate::frontier::ProjectStep>>(raw_steps.clone()) {
-                                Ok(steps) => {
-                                    let allowed = steps.iter().all(|s| {
-                                        context.visibility.allows(&s.title)
-                                            && s.done_criteria.as_deref().is_none_or(|c| context.visibility.allows(c))
-                                            && s.note.as_deref().is_none_or(|n| context.visibility.allows(n))
-                                    });
-                                    if !allowed {
-                                        return (json!({ "ok": false, "error": "invalid_project_step" }).to_string(), None);
-                                    }
-                                    let explicit_next = args["next_step"]
-                                        .as_str()
-                                        .is_some_and(|s| !s.trim().is_empty());
-                                    match st.set_project_steps(&project.id, steps, !explicit_next, now) {
-                                        Ok(updated) => project = updated,
-                                        Err(e) => return (json!({ "ok": false, "error": e }).to_string(), None),
-                                    }
-                                }
-                                Err(_) => return (json!({ "ok": false, "error": "invalid_project_step" }).to_string(), None),
-                            }
-                        }
-                        if args["status"]=="done" && args["steps"].is_array() {
-                            match st.upsert_project(Some(&project.id),"","","done",None,None,now){
-                                Ok(updated)=>project=updated,
-                                Err(e)=>return (json!({"ok":false,"error":e}).to_string(),None),
-                            }
-                        }
-                        match st.commit(store, rev) {
-                            Ok(new_rev) => {
-                                context.revision = new_rev;
-                                json!({ "ok": true, "project": project, "revision": new_rev })
-                            }
-                            Err(e) => json!({ "ok": false, "error": e }),
-                        }
-                    }
+                        Err(e) => json!({ "ok": false, "error": e }),
+                    },
                     Err(e) => json!({ "ok": false, "error": e }),
                 },
                 Err(e) => json!({ "ok": false, "error": e }),

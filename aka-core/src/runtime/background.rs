@@ -60,7 +60,7 @@ impl Runtime {
             return Ok(());
         };
         let step = p.steps[p.index].clone();
-        let ctx = self.mind.context(&mut self.store, &step.value)?;
+        let mut ctx = self.mind.context(&mut self.store, &step.value)?;
         if p.state != "review" && matches!(step.kind.as_str(), "lookup" | "history") {
             let learn = Companion::load(&self.dialogues, "desktop", now)?.config.learning;
             let order = p.search_order(&self.dialogues, &ctx.visibility, learn)?;
@@ -152,7 +152,7 @@ impl Runtime {
             return Ok(());
         }
         let model = self.model.clone()?;
-        let meter = crate::reading::Meter {
+        let meter = crate::llm::meter::Meter {
             path: self.directory.join("dialogue.sqlite3"),
             session: "desktop".into(),
             now,
@@ -161,8 +161,18 @@ impl Runtime {
         let recent=history.turns.iter().rev().filter(|turn|matches!(turn.source,Source::User)&&turn.references.iter().all(|id|ctx.visibility.active.contains(id))&&turn.memory_id.as_ref().is_none_or(|id|ctx.visibility.active.contains(id))&&ctx.visibility.allows(&turn.text)&&ctx.visibility.allows(&turn.reply)).take(5)
             .map(|turn|json!({"user":turn.text.chars().take(400).collect::<String>(),"reply":turn.reply.chars().take(300).collect::<String>()})).collect::<Vec<_>>();
         let st = Companion::load(&self.dialogues, "desktop", now)?;
-        let mut data = json!({"localTime":now.to_rfc3339(),"task":p.prompt(),"recentNewestFirst":recent,"memory":ctx.data,
-            "otherPlans":crate::commitments::context(&self.dialogues,&ctx.visibility)?["tasks"],
+        let experiences=self.dialogues.personal_continuity(now,&mut ctx)?;
+        let (_,mut frontier)=FrontierState::load(&self.store)?;
+        frontier.affect.decay_to(now);
+        let mut affect=json!(frontier.affect);
+        if !ctx.visibility.line(&affect.to_string()){affect=Value::Null;}
+        let tasks = crate::commitments::context(&self.dialogues,&ctx.visibility)?;
+        let mut records = frontier.context_view(now);
+        if !st.config.learning { records["lessons"] = Value::Null; }
+        let agency = crate::agency::project(&self.dialogues,&self.alarms,&ctx,
+            self.mind.intentions(&ctx.visibility),&tasks,&records,now.timestamp())?;
+        let mut data = json!({"agency":agency.agency,"alarmDisplayReceipts":agency.displays,"localTime":now.to_rfc3339(),"task":p.prompt(),"recentNewestFirst":recent,"memory":ctx.data, "affect":affect, "myRecentExperiences":experiences,
+            "otherPlans":tasks["tasks"],
             "presence":crate::commitments::presence(&self.dialogues)?,"desktop":self.observed,
             "preferences":st.context(&ctx.visibility,t,&step.value)});
         if st.config.learning {
@@ -255,11 +265,16 @@ impl Runtime {
             if result.is_ok() {
                 let base=idle.delay.as_secs();
                 let delay=self.resume_minutes.map(|n|(n*60).max(base))
-                    .unwrap_or(base*u64::from(idle.multiplier.min(3))).min(86400);
+                    .unwrap_or_else(|| {
+                        // Vary free time, never shorten a requested interval. Persist the chosen wake time.
+                        let jitter = uuid::Uuid::new_v4().as_u128() as u64 % (base / 4 + 1);
+                        base * u64::from(idle.multiplier.min(3)) + jitter
+                    }).min(86400);
                 idle.next=Instant::now()+Duration::from_secs(delay);
                 self.dialogues.update_policy(|p|{p.revisit=chrono::Utc::now().timestamp()+delay as i64;Ok(())})?;
             }
         }
+        if result.is_ok(){self.schedule_question()?;}
         if matches!(result, Err("cancelled" | "idle_blocked")) {
             return Ok(());
         }

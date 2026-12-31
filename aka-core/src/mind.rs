@@ -73,12 +73,12 @@ pub enum Action {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Decision {
-    Grow { change: crate::growth::Change },
+    Grow { change: crate::growth::Change, pursuing: Option<String> },
     Silent { wonder: Option<String>, reason: Option<String> },
     Say { text: String },
     Share { text: String, evidence: String, quote: String },
-    Pursue { id: Option<String>, title: String, progress: String, next: String, status: Option<String> },
-    Remember { text: String },
+    Pursue { #[serde(alias="intentionId")] pursuing: Option<String>, #[serde(alias="projectId")] id: Option<String>, title: String, progress: String, next: String, status: Option<String> },
+    Remember { text: String, pursuing: Option<String> },
     Plan { text: String, steps: Option<Value>, #[serde(rename="intentionId")] intention: Option<String> },
 }
 
@@ -91,6 +91,20 @@ pub struct Context {
     pub saved_ids: Vec<String>,
     pub history_hits: Vec<Value>,
     pub current_message: Option<Value>,
+}
+
+pub fn correction_targets(data: &Value) -> std::collections::BTreeSet<&str> {
+    let mut targets = std::collections::BTreeSet::new();
+    for block in std::iter::once(data).chain(data["lookups"].as_array().into_iter().flatten()) {
+        for key in ["memories","handoffs"] {
+            for m in block[key].as_array().into_iter().flatten() {
+                if m["verification"] == "inferred" && m["source"]["type"] == "aka.chat" {
+                    if let Some(id) = m["id"].as_str() { targets.insert(id); }
+                }
+            }
+        }
+    }
+    targets
 }
 
 impl Context {
@@ -139,6 +153,7 @@ impl Context {
 }
 
 struct Fact {
+    origin_intention: Option<String>,
     legacy_quote: Option<String>,
     origin: Option<Value>,
     details: Value,
@@ -376,6 +391,7 @@ impl Mind {
         let linked = matches!(row["source"]["type"].as_str(), Some("aka.turn" | "aka.chat")) && row["source"]["id"] == id;
         let legacy = row["source"]["type"] == "desktop-pet.message" && row["source"]["userQuote"].is_string();
         self.facts.push(Fact {
+            origin_intention: row["originIntention"].as_str().map(str::to_owned),
             legacy_quote: row["source"]["userQuote"].as_str().map(str::to_owned),
             origin: if legacy {
                 Some(json!({"type":"desktop-pet.message","origin":"coop","cursor":row["source"]["cursor"],
@@ -437,7 +453,22 @@ impl Mind {
             && self.replaced.get(&f.id).is_none_or(|t| now < *t)
     }
 
-    fn visible(&self, at: i64) -> Visibility {
+    pub fn intentions(&self, view: &Visibility) -> Vec<Value> {
+        let mut plans = self.plans.visible(view);
+        let mut linked: Vec<_> = self.facts.iter().filter(|f| f.origin_intention.is_some()
+            && view.active.contains(&f.id) && view.line(&f.summary)).collect();
+        if !linked.is_empty() {
+            linked.sort_by_key(|f| std::cmp::Reverse(f.occurred));
+            for p in &mut plans {
+                let records: Vec<_> = linked.iter().filter(|f| f.origin_intention.as_deref() == p["id"].as_str())
+                    .take(3).map(|f| json!({"id":f.id,"verification":f.verification})).collect();
+                if !records.is_empty() { p["memoryRecords"] = json!(records); }
+            }
+        }
+        plans
+    }
+
+    pub(crate) fn visible(&self, at: i64) -> Visibility {
         let disputed: HashSet<_> = self
             .facts
             .iter()
@@ -445,6 +476,7 @@ impl Mind {
             .filter_map(|f| f.conflicts_with.as_deref())
             .collect();
         let mut view = Visibility::default();
+        let mut withdrawn = HashSet::new();
         for f in &self.facts {
             if self.current(f, at)
                 && f.conflicts_with.is_none()
@@ -454,6 +486,11 @@ impl Mind {
             } else if !f.retracted && (f.start <= at || self.forgotten.contains(&f.id)) {
                 if let Some(id)=f.origin.as_ref().and_then(|s|s["messageId"].as_str()){
                     view.hidden_messages.insert(id.to_owned());
+                    if !self.forgotten.contains(&f.id) && self.replaced.get(&f.id).is_some_and(|t| *t <= at) {
+                        view.corrected_messages.insert(id.to_owned());
+                    } else {
+                        withdrawn.insert(id);
+                    }
                 }
                 view.blocked.insert(f.summary.clone());
                 for part in [
@@ -472,6 +509,7 @@ impl Mind {
                 }
             }
         }
+        view.corrected_messages.retain(|id| !withdrawn.contains(id.as_str()));
         for f in &self.facts {
             if view.blocked.contains(&f.summary) && view.active.contains(&f.id) && f.previous.is_some()
                 && !self.facts.iter().any(|old|old.summary==f.summary && self.forgotten.contains(&old.id)) {
@@ -718,10 +756,10 @@ impl Mind {
     }
 
     pub fn apply(&mut self, store: &mut Store, action: Action, expected: Option<i64>) -> Reply {
-        self.apply_sourced(store, action, expected, None)
+        self.apply_sourced(store, action, expected, None, None)
     }
 
-    pub fn apply_sourced(&mut self, store: &mut Store, action: Action, expected: Option<i64>, source: Option<Value>) -> Reply {
+    pub fn apply_sourced(&mut self, store: &mut Store, action: Action, expected: Option<i64>, source: Option<Value>, pursuing: Option<&str>) -> Reply {
         self.refresh(store)?;
         let inferred = expected.is_some();
         if inferred && self.revision != expected {
@@ -851,6 +889,8 @@ impl Mind {
                 if !inferred && !retracted && self.visible(at).blocked.contains(&summary) {
                     event["userConfirmed"]=json!(true);
                 }
+                // An intention is provenance for the choice to save, never evidence for the fact.
+                if let Some(id) = pursuing { event["originIntention"] = json!(id); }
                 if let Some(mut source) = source {
                     source["id"] = json!(id);
                     event["source"] = source;

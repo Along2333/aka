@@ -460,6 +460,8 @@ mod tests {
                 "active",
                 None,
                 Some("aperture".into()),
+                None,
+                None,
                 time(0),
             )
             .unwrap();

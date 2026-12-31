@@ -1,11 +1,9 @@
-import { submitOnReturn } from './composer.mjs';
+import { createChatPanel } from './settings/chat_panel.mjs';
 import { createCompanion } from './companion.mjs';
 import { learningLabels } from './learning-strings.mjs';
 import { listSeedPersonas } from './personas.mjs';
-import { SUPPORTED_LANGS, resolveLocale } from './strings.mjs';
+import { SUPPORTED_LANGS, resolveLocale, strings } from './strings.mjs';
 import { LANGUAGE_NATIVE_NAMES, startDomI18n, translateText } from './i18n.mjs';
-import { loadUserStickers, getStickers, stickerButton, renderStickerFragment } from './stickers.mjs';
-import { sanitizeSpeech } from './speech.mjs';
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = s => document.querySelector(s);
@@ -291,7 +289,8 @@ function switchPane(id, persist = true) {
     invoke('update_settings', { patch: { lastPane: target } }).catch(() => {});
   }
   if (target === 'companion') companion.load();
-  if (target === 'chat') loadChatHistory();
+  if (target === 'chat') chat.load();
+  else chat.finish();
   if (target === 'data') loadCatalog();
   if (target === 'memory') loadMemories($('#memorySearch').value);
   if (target === 'plans' || target === 'data') loadOverview();
@@ -310,7 +309,7 @@ function renderState(payload) {
     routineRequest++;
     $('#routineRows').replaceChildren();
     $('#historyForm').reset();
-    $('#chatLog').replaceChildren();
+    chat.reset();
     closeSheet();
     $('#memoryList').replaceChildren();
     $('#sheetBody').replaceChildren();
@@ -1148,113 +1147,18 @@ $('#clearHistoryBtn').onclick = async () => {
       const result=await invoke('clear_history',{profile,revision,backup:$('#saveBeforeClear').checked});
       if(result.backup)$('#backupStatus').textContent='已保存清空前备份 · '+result.backup;
       toggleHistory(false);
-      $('#chatLog').replaceChildren();
-      loadCompanion();loadDaily();
+      chat.reset();
+      companion.load();loadDaily();
     },
   });
 };
 
 /* ---------- 0. 面板内对话与历史 ---------- */
-function stripPerceptionBlocks(raw) {
-  let out = String(raw || '');
-  const tagRe = /\[(?:空间与体感感知|屏幕位置|体感|状态)(?::|：|\s)/;
-  while (true) {
-    const m = tagRe.exec(out);
-    if (!m) break;
-    const start = m.index;
-    let depth = 0;
-    let end = out.length;
-    for (let i = start; i < out.length; i++) {
-      const ch = out[i];
-      if (ch === '[') depth++;
-      else if (ch === ']') {
-        depth--;
-        if (depth === 0) {
-          end = i + 1;
-          break;
-        }
-      }
-    }
-    out = out.slice(0, start) + out.slice(end);
-  }
-  return out;
-}
-
-function cleanUserText(raw) {
-  return stripPerceptionBlocks(raw).trim();
-}
-
-function isPerceptionText(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return false;
-  return /^The user picked up and released (?:Ayaka|Aka) on the desktop\./i.test(s)
-    || stripPerceptionBlocks(s).trim() === '';
-}
-
-function formatPerceptionNote(raw) {
-  const s = String(raw || '').trim();
-  let body = stripPerceptionBlocks(s)
-    .replace(/React briefly and naturally in the user's language\.?/gi, '')
-    .replace(/^The user picked up and released (?:Ayaka|Aka) on the desktop\.\s*Force level:\s*[^.]*\.\s*/i, '')
-    .replace(/^The user picked up and released (?:Ayaka|Aka) on the desktop\.?\s*/i, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!body) {
-    body = /^The user picked up and released (?:Ayaka|Aka)/i.test(s) ? tr('拎起并放下了桌宠') : tr('触发桌面感知');
-  }
-  if (/^(?:触发感知|桌面感知)/.test(body)) return body;
-  return `${tr('触发感知')} · ${body}`;
-}
-
-function appendChatNote(text, { kind = 'perception', detail = '' } = {}) {
-  const log = $('#chatLog');
-  if (!log) return null;
-  const empty = log.querySelector('.chat-empty');
-  if (empty) empty.remove();
-  const note = document.createElement('div');
-  note.className = `chat-note is-${kind}`;
-  if (detail) note.title = detail;
-  const dot = document.createElement('span');
-  dot.className = 'chat-note-dot';
-  dot.setAttribute('aria-hidden', 'true');
-  const label = document.createElement('span');
-  label.className = 'chat-note-text';
-  label.textContent = text;
-  note.append(dot, label);
-  log.append(note);
-  log.scrollTop = log.scrollHeight;
-  return note;
-}
-
-function cleanReplyText(raw) {
-  return sanitizeSpeech(String(raw || ''))
-    .replace(/\[(?:blush|joy|curious|calm|sad|wave|hop|twirl|act:[^\]]+|move:[^\]]+|run:[^\]]+)\]\s*/gi, '')
-    .trim();
-}
-
-function appendChatBubble(role, text, pending = false) {
-  const log = $('#chatLog');
-  if (!log) return null;
-  const empty = log.querySelector('.chat-empty');
-  if (empty) empty.remove();
-  const row = document.createElement('div');
-  row.className = `chat-row ${role === 'user' ? 'is-user' : 'is-bot'}`;
-  const who = document.createElement('div');
-  who.className = 'chat-who';
-  who.textContent = role === 'user' ? tr('你') : tr('桌宠');
-  const msg = document.createElement('div');
-  msg.className = 'chat-msg';
-  if (!pending) msg.dataset.i18nSkip = '';
-  msg.replaceChildren(renderStickerFragment(text));
-  if (pending) msg.style.opacity = '0.72';
-  row.append(who, msg);
-  log.append(row);
-  log.scrollTop = log.scrollHeight;
-  return row;
-}
+const chat = createChatPanel({ $, invoke, getPayload: () => currentPayload, loadUnfinished, tr, notices: () => strings(uiLang) });
 
 let historyRequest = 0;
 function toggleHistory(open) {
+  if (open) chat.finish();
   historyRequest++;
   $('#historyPanel').hidden = !open;
   $('#chatLog').hidden = open;
@@ -1341,170 +1245,7 @@ $('#historyToggle').onclick = () => {
   const open = $('#historyPanel').hidden;
   toggleHistory(open);
   if (open) $('#historyForm').requestSubmit();
-  else loadChatHistory();
-};
-
-async function loadChatHistory() {
-  loadUnfinished();
-  const configured = Boolean(currentPayload?.configured);
-  $('#chatOffline').hidden = configured;
-  $('#chatShell').hidden = !configured;
-  if (!configured) return;
-  const log = $('#chatLog');
-  try {
-    const profile = currentPayload.profile;
-    const res = await invoke('get_chat_history');
-    if (currentPayload?.profile !== profile) return;
-    const turns = Array.isArray(res?.turns) ? res.turns : [];
-    log.innerHTML = '';
-    const paused = Array.isArray(res?.paused) ? res.paused : [];
-    if (!turns.length && !paused.length) {
-      log.innerHTML = '<div class="chat-empty">还没有历史对话，在下方输入一句和桌宠打个招呼吧。</div>';
-      return;
-    }
-    for (const turn of turns) {
-      const src = turn.source || 'user';
-      const rawText = String(turn.text || '');
-      const r = cleanReplyText(turn.reply);
-      if (src === 'desktop' || isPerceptionText(rawText)) {
-        appendChatNote(formatPerceptionNote(rawText), { kind: 'perception', detail: rawText });
-      } else if (src === 'reflection') {
-        if (r) appendChatNote('自主思考', { kind: 'reflection' });
-      } else {
-        const u = cleanUserText(rawText);
-        if (u) appendChatBubble('user', u);
-      }
-      if (r) appendChatBubble('bot', r);
-    }
-    for (const item of paused) appendChatBubble('user', item.text);
-    if (paused.length) appendChatNote('已暂停，可继续补充或换个话题。', { kind: 'reflection' });
-    log.scrollTop = log.scrollHeight;
-  } catch {
-    log.innerHTML = '<div class="chat-empty">无法读取历史对话，请确认模型已连接。</div>';
-  }
-}
-
-function resizeChatInput() {
-  const el = $('#chatInput');
-  if (!el) return;
-  el.style.height = 'auto';
-  el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
-}
-
-async function syncChatStickers() {
-  try {
-    loadUserStickers(await invoke('list_user_stickers'));
-  } catch {}
-}
-
-async function ensureChatStickers() {
-  const grid = $('#chatStickerGrid');
-  if (!grid) return;
-  await syncChatStickers();
-  const inserted = () => {
-    resizeChatInput();
-    closeChatStickerTray();
-  };
-  grid.replaceChildren(...getStickers().map(item =>
-    stickerButton(item, $('#chatInput'), 'chat-sticker-item', inserted)));
-}
-
-function closeChatStickerTray() {
-  const tray = $('#chatStickerTray');
-  const btn = $('#chatStickerBtn');
-  if (tray) tray.hidden = true;
-  if (btn) btn.setAttribute('aria-expanded', 'false');
-}
-
-$('#chatStickerBtn').onclick = async e => {
-  e.stopPropagation();
-  const tray = $('#chatStickerTray');
-  const btn = $('#chatStickerBtn');
-  if (!tray) return;
-  const opening = tray.hidden;
-  if (opening) {
-    await ensureChatStickers();
-    tray.hidden = false;
-    btn?.setAttribute('aria-expanded', 'true');
-  } else {
-    closeChatStickerTray();
-  }
-};
-
-document.addEventListener('click', e => {
-  const tray = $('#chatStickerTray');
-  if (!tray || tray.hidden) return;
-  if (!tray.contains(e.target) && e.target !== $('#chatStickerBtn') && !$('#chatStickerBtn')?.contains(e.target)) {
-    closeChatStickerTray();
-  }
-});
-
-// Preload custom stickers so chat history renders them immediately
-syncChatStickers();
-
-$('#chatInput').addEventListener('input', resizeChatInput);
-$('#chatInput').addEventListener('keydown', e => {
-  if (e.key === 'Escape') {
-    closeChatStickerTray();
-    return;
-  }
-  submitOnReturn(e);
-});
-
-let pendingChats = 0;
-let chatEpoch = 0;
-$('#chatPauseBtn').onclick = () => invoke('pause_chat').catch(() => appendChatBubble('bot', tr('暂停失败，请重试。')));
-
-$('#chatForm').onsubmit = async e => {
-  e.preventDefault();
-  const input = $('#chatInput');
-  const text = input.value.trim();
-  if (!text) return;
-
-  if (!$('#unfinished').hidden && ['继续','接着说','继续上次的对话'].includes(text)) {
-    $('#unfinished button')?.click();
-    input.value='';
-    return;
-  }
-  if (text.startsWith('/act ')) {
-    const act = text.slice(5).trim();
-    input.value = '';
-    resizeChatInput();
-    if (act) {
-      appendChatBubble('user', text);
-      await invoke('pet_command', { kind: 'act', value: act }).catch(() => {});
-      appendChatBubble('bot', tr(`已触发动作：${act}`));
-    }
-    return;
-  }
-
-  if (!currentPayload?.configured) return;
-  input.value = '';
-  resizeChatInput();
-  pendingChats++;
-  input.focus();
-  appendChatBubble('user', text);
-  const waitingRow = appendChatBubble('bot', '正在思考…', true);
-
-  try {
-    const reply = await invoke('chat', { text });
-    if (waitingRow) waitingRow.remove();
-    const cleaned = cleanReplyText(reply) || '…';
-    appendChatBubble('bot', cleaned);
-    await invoke('pet_command', { kind: 'say', value: reply }).catch(() => {});
-  } catch (err) {
-    if (waitingRow) waitingRow.remove();
-    if (String(err) === 'interrupted') return;
-    if (String(err) === 'paused') { appendChatNote(tr('已暂停'), { kind: 'reflection' }); return; }
-    if (String(err) === 'user_takeover') { appendChatBubble('bot', tr('已暂停电脑操作。')); return; }
-    appendChatBubble('bot', tr(`发送失败：${err}`));
-    if (!input.value) {
-      input.value = text;
-      resizeChatInput();
-    }
-  } finally {
-    pendingChats--;
-  }
+  else chat.load();
 };
 
 /* ---------- Sheet 弹窗 ---------- */
@@ -1716,12 +1457,8 @@ async function loadUnfinished() {
         (item.attachments?' · 附件请重新选择':'')+'。继续时仅生成文字，不会重复执行操作。';
       const review=()=> {
         openSheet({title:'查看未完成的对话',desc:detail,bodyHtml:'<div id="documentPreview" class="history-text"></div>',confirmText:'继续对话',onConfirm:async()=>{
-          if (pendingChats || profile!==currentPayload.profile) throw Error('busy');
-          pendingChats++;
-          try {
-            const reply=await invoke('chat',{text:'请接着处理这条中断的消息。只根据已有信息回答，说明哪些操作仍需核实，不要假设已完成。',resumeId:item.id});
-            if(profile===currentPayload.profile) await invoke('pet_command',{kind:'say',value:reply}).catch(()=>{});
-          } finally {pendingChats--;loadChatHistory();}
+          if (chat.busy || profile!==currentPayload.profile) throw Error('busy');
+          await chat.resume(item.id);
         }});
         $('#documentPreview').textContent=item.text;
       };
@@ -1857,7 +1594,7 @@ try {
     syncWindowMaximized(Boolean(e.payload?.maximized));
   });
   await listen('review-unfinished', () => switchPane('chat'));
-  await listen('recovery-status', () => { if (!$('#pane-chat').hidden) loadChatHistory(); });
+  await listen('recovery-status', () => { if (!$('#pane-chat').hidden) chat.load(); });
   await listen('settings-changed', e => {
     const changed=currentPayload?.profile!==e.payload.profile;
     renderState(e.payload);
@@ -1869,16 +1606,10 @@ try {
       loadFrontierJournal();
       loadRoutine();
     }
-    if (!$('#pane-chat').hidden) loadChatHistory();
+    if (!$('#pane-chat').hidden) chat.load();
   });
-  await listen('chat-running', ({ payload }) => {
-    if (payload.epoch < chatEpoch) return;
-    chatEpoch = payload.epoch;
-    $('#chatPauseBtn').hidden = !payload.busy;
-  });
-  await listen('chat-updated', () => {
-    if (!$('#pane-chat').hidden && !pendingChats) loadChatHistory();
-  });
+  await listen('chat-running', ({ payload }) => chat.running(payload));
+  await listen('chat-updated', ({ payload }) => chat.updated(payload));
   await listen('pet-state', e => {
     if (typeof e.payload?.sleeping === 'boolean') {
       $('#sleepSwitch').setAttribute('aria-checked', String(e.payload.sleeping));

@@ -12,10 +12,6 @@ type Result<T> = std::result::Result<T, &'static str>;
 fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
     r.map_err(|_| ERR)
 }
-pub fn init(c: &Connection) -> rusqlite::Result<()> {
-    c.execute_batch("CREATE TABLE IF NOT EXISTS commitments(id TEXT PRIMARY KEY, body TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS presence(seq INTEGER PRIMARY KEY, kind TEXT NOT NULL,at INTEGER NOT NULL);")
-}
 pub fn event(d: &Dialogues, kind: &str, now: i64) -> Result<()> {
     let tx = db(d.0.unchecked_transaction())?;
     let (last,at):(String,i64)=db(tx.query_row("SELECT coalesce((SELECT kind FROM presence ORDER BY seq DESC LIMIT 1),''),coalesce(max(at),0) FROM presence",[],|r|Ok((r.get(0)?,r.get(1)?))))?;
@@ -99,10 +95,18 @@ fn time(s: &Option<String>) -> Result<i64> {
 }
 fn parse_steps(mut raw: Value) -> Result<Vec<Step>> {
     for step in raw.as_array_mut().into_iter().flatten() {
+        // Stable storage names are also used by authorized replans.
+        match step["kind"].as_str() {
+            Some("workspace_lookup") => step["kind"] = json!("lookup"),
+            Some("chat_history") => step["kind"] = json!("history"),
+            _ => {}
+        }
         if step["kind"] == "think" {
-            if let Some(instruction) = step.as_object_mut().and_then(|obj| obj.remove("instructions")) {
-                if !instruction.is_string() { return Err("invalid_steps"); }
-                if step.get("value").is_none() { step["value"] = instruction; }
+            for alias in ["instruction", "instructions"] {
+                if let Some(value) = step.as_object_mut().and_then(|obj| obj.remove(alias)) {
+                    if !value.is_string() { return Err("invalid_steps"); }
+                    if step.get("value").is_none() { step["value"] = value; }
+                }
             }
         }
         if matches!(step["kind"].as_str(), Some("lookup" | "history")) && step.get("value").is_none() {
@@ -129,6 +133,11 @@ pub(crate) const POSES: &[&str] = &[
     "sip-tea", "write-diary", "browse-forum", "watch-video", "music-sway", "scroll-phone",
 ];
 
+impl Step {
+    fn writes(&self) -> bool {
+        self.kind == "pose" && matches!(self.value.as_str(), "write-diary" | "jot-note")
+    }
+}
 fn validate(steps: &[Step], now: i64) -> Result<()> {
     if steps.is_empty() || steps.len() > 16 {
         return Err("invalid_steps");
@@ -166,6 +175,8 @@ fn validate(steps: &[Step], now: i64) -> Result<()> {
             "pose" => POSES.contains(&s.value.as_str()),
             "move" => matches!(s.value.as_str(), "left" | "center" | "right"),
             "wait" => at > 0 || s.duration.is_some() || !s.when.is_empty(),
+            "elapsed_on_say" => steps.len() == 1 && s.value.is_empty() && s.when.is_empty()
+                && s.at.is_none() && s.until.is_none(),
             "lookup" | "think" | "tell" | "ask" | "history" => !s.value.trim().is_empty(),
             _ => false,
         };
@@ -219,9 +230,9 @@ pub struct Plan {
 }
 impl Plan {
     pub fn link_writing(&mut self, diary:Option<String>)->Result<()>{
-        if self.autonomous && self.diary_receipt.is_none() {
+        if self.diary_receipt.is_none() && (self.autonomous || self.steps.iter().any(Step::writes)) {
             self.diary_receipt=diary;
-            if self.diary_receipt.is_none() && self.steps.iter().any(|s|matches!(s.value.as_str(),"write-diary"|"jot-note")){
+            if self.diary_receipt.is_none() && self.steps.iter().any(Step::writes){
                 return Err("writing_receipt_required")
             }
         }
@@ -340,7 +351,7 @@ impl Plan {
                         "pose" | "move" => "desktopSample",
                         "lookup" | "history" => "retrieval",
                         "think" => "modelResult",
-                        "tell" => "windowReceipt",
+                        "tell" | "elapsed_on_say" => "windowReceipt",
                         _ => continue,
                     }
                 }
@@ -349,6 +360,24 @@ impl Plan {
             if !kinds.contains(&kind) { kinds.push(kind); }
         }
         kinds
+    }
+
+    // A lookup also writes result. Only a subsequent successful think replaces
+    // those excerpts with an answer, which can be longer than the timeline preview.
+    fn completed_answer(&self) -> Option<&str> {
+        if self.state != "done" || self.result.trim().is_empty() {
+            return None;
+        }
+        if self.is_elapsed_report() {
+            return Some(&self.result);
+        }
+        let writer = self.steps.iter().rev()
+            .find(|s| matches!(s.kind.as_str(), "think" | "lookup" | "history"))?;
+        (writer.kind == "think").then_some(self.result.as_str())
+    }
+
+    fn is_elapsed_report(&self) -> bool {
+        matches!(self.steps.as_slice(), [s] if s.kind == "elapsed_on_say")
     }
 
     fn summary(&self) -> Value {
@@ -431,16 +460,26 @@ pub fn activity_record(
     id: &str,
     offset: &chrono::FixedOffset,
 ) -> Result<String> {
-    activity_report(d, v, id, offset).map(|(record, _)| record)
+    activity_report(d, v, id, offset, true).map(|(record, _)| record)
 }
 
 pub fn activity_report(
     d: &Dialogues, v: &Visibility, id: &str, offset: &chrono::FixedOffset,
+    timeline: bool,
 ) -> Result<(String, bool)> {
     let p = all(d)?
         .into_iter()
         .find(|p| p.id == id && p.visible(v))
         .ok_or("unknown_task")?;
+    let mut answer = p.completed_answer().map(|text| format!("当时的结果是『{text}』"));
+    if !timeline {
+        if let Some(mut text) = answer.take() {
+            if let Some(limit) = p.sample_limit() {
+                text.push_str(&format!("\n{limit}"));
+            }
+            return Ok((text, true));
+        }
+    }
     let summary = p.summary();
     let time = |ts: i64| {
         chrono::DateTime::from_timestamp(ts, 0)
@@ -506,7 +545,7 @@ pub fn activity_report(
                     "pose" | "move" if s.until.is_some() => format!("到期时确认 {}", s.value),
                     "pose" | "move" => format!("确认 {}", s.value),
                     "wait" => "等待条件已满足".into(),
-                    "tell" => "窗口已显示消息".into(),
+                    "tell" | "elapsed_on_say" => "窗口已显示消息".into(),
                     "lookup" | "history" => "检索已取得匹配资料".into(),
                     "think" => "模型已返回处理结果".into(),
                     _ => "步骤已核验".into(),
@@ -526,6 +565,9 @@ pub fn activity_report(
     if lines.len() > 18 {
         let end = lines.len() - 8;
         lines.splice(8..end, ["中间还有记录未展开。".to_string()]);
+    }
+    if let Some(text) = answer {
+        lines.insert(1, text);
     }
     if let Some(id)=&p.diary_receipt {
         lines.push(format!("作出安排时保存了日记，写入回执为 {id}。当前是否仍保留需另行核对。"));
@@ -585,6 +627,26 @@ pub fn schedule_personal(
     p.intention = intention;
     p.save(&d.0)?;
     Ok(p)
+}
+
+// Identify only rejected source bindings. Never substitute a quote or silently authorize a query.
+pub fn missing_reference(args:&Value,text:&str)->Value {
+    let quote=args["quote"].as_str().unwrap_or_default().trim();
+    let mut rejected=vec![];
+    if quote.is_empty() || !text.contains(quote) || quote.chars().count()>800 {
+        rejected.push("quote".to_owned());
+    }
+    for (i,s) in args["steps"].as_array().into_iter().flatten().enumerate(){
+        if s["reading"].as_str().is_some_and(|v|!quote.contains(v)){
+            rejected.push(format!("steps[{i}].reading"));
+        }
+        for (j,q) in s["alternatives"].as_array().into_iter().flatten().enumerate(){
+            if q.as_str().is_some_and(|v|!text.contains(v)){
+                rejected.push(format!("steps[{i}].alternatives[{j}]"));
+            }
+        }
+    }
+    json!({"ok":false,"saved":false,"error":"missing_user_quote","requiresVerbatimSource":rejected})
 }
 
 pub fn prepare(
@@ -694,6 +756,7 @@ pub fn prepare(
             return Err("closed_task");
         }
         if op == "replace" {
+            p.diary_receipt = None;
             p.autonomous = false;
             p.intention = None;
             p.first_observed = None;
@@ -704,12 +767,13 @@ pub fn prepare(
             p.last_seen = 0;
         }
         let mut steps = parse_steps(args["steps"].clone())?;
-        // Older callers encode the gate directly on step one.
+        // Legacy startWhen describes entry into the plan. Starting a wait now
+        // leaves its duration intact. No clock is inferred from the title.
         if let Some(start) = args.get("startWhen") {
             let first = steps.first_mut().ok_or("invalid_steps")?;
             let timed = first.at.is_some() || first.kind == "wait" && first.duration.is_some();
             match start.as_str() {
-                Some("now") if first.when.is_empty() && !timed => {}
+                Some("now") if first.when.is_empty() => {}
                 Some("scheduled") if timed => {}
                 Some(gate @ ("online" | "idle" | "awake"))
                     if first.when.is_empty() || first.when == gate =>
@@ -733,6 +797,9 @@ pub fn prepare(
                 .map_err(|_| "invalid_steps")?);
         }
         validate(&steps, t)?;
+        if steps[0].kind == "elapsed_on_say" && (args.get("startWhen").is_some() || args["delivery"] == "save") {
+            return Err("invalid_step_time");
+        }
         bind_delivery(&mut steps, quote);
         if steps.iter().any(|s| !quote.contains(&s.reading) || s.alternatives.iter().any(|q| !text.contains(q) || !v.allows(q))) {
             return Err("missing_user_quote");
@@ -789,6 +856,9 @@ pub fn prepare(
     if autonomous {
         let receipt = format!("我给自己安排了「{}」。", p.goal);
         return Ok((p, receipt));
+    }
+    if p.is_elapsed_report() && matches!(op, "create" | "replace") {
+        return Ok((p, "已记下。下次我主动开口时，会告诉你从这条消息起过了多久。".into()));
     }
     let receipt = format!(
         "{}「{}」{}。",
@@ -878,8 +948,24 @@ pub fn manage(d: &Dialogues, a: &Value, v: &Visibility, t: i64) -> Reply {
     }
     Ok(json!({"tasks":plans,"events":presence(d)?}))
 }
+// Only a spontaneous message can carry this report. A pulse never initiates speech.
+pub fn elapsed_report(d: &Dialogues, v: &Visibility, now: i64) -> Result<Option<Value>> {
+    let plan = all(d)?.into_iter().rev().find(|p|
+        p.state == "ready" && p.is_elapsed_report() && p.visible(v));
+    let Some(p) = plan else { return Ok(None) };
+    let Some(gap) = crate::life::chat_gap(p.since, now) else { return Ok(None) };
+    let text = format!("从你托我报时那条消息算起，到现在过了{}。", gap["display"].as_str().unwrap());
+    Ok(Some(json!({"id":p.id,"revision":p.revision,"text":text})))
+}
+
+pub fn pending_report(d: &Dialogues, receipt: &Value) -> Result<Option<Plan>> {
+    let Some(report) = receipt.get("elapsedReport") else { return Ok(None) };
+    Ok(all(d)?.into_iter().find(|p| p.id == report["id"] && p.revision == report["revision"]
+        && p.state == "ready" && p.is_elapsed_report()))
+}
+
 fn due(p: &Plan, a: &Value, now: i64, online: i64) -> bool {
-    if !p.active() || p.next > now {
+    if !p.active() || p.next > now || p.is_elapsed_report() {
         return false;
     }
     let s = &p.steps[p.index];
@@ -1012,6 +1098,12 @@ pub fn tick(d: &Dialogues, a: &Value, v: &Visibility, now: i64, intentions: &Val
             continue;
         }
         let s = p.steps[p.index].clone();
+        if s.writes() && p.diary_receipt.is_none() {
+            p.stop(now, "blocked", "缺少与书写动作关联的文字保存凭证");
+            p.held = false;
+            p.save(&d.0)?;
+            continue;
+        }
         let end = time(&s.until)?;
         let device = matches!(s.kind.as_str(), "pose" | "move");
         if end > 0 && now >= end {
@@ -1581,13 +1673,35 @@ mod tests {
     const T: i64 = 1_800_000_000;
     fn setup(steps: Value) -> (Dialogues, Plan) {
         let d = Dialogues(Connection::open_in_memory().unwrap());
-        init(&d.0).unwrap();
+        crate::storage::schema::init_dialogue_runtime(&d.0).unwrap();
         event(&d, "online", T).unwrap();
         let args = json!({"goal":"draft","quote":"study","steps":steps});
         let (p, _) = prepare(&d, &args, "study today", "1", T, &Visibility::default()).unwrap();
         p.save(&d.0).unwrap();
         (d, p)
     }
+    #[test]
+    fn records_exclude_drafts_retrieval_buffers_and_hidden_answers() {
+        let (d, _) = setup(json!([{"kind":"think","value":"summary"}]));
+        let args = json!({"quote":"study","delivery":"save","steps":[
+            {"kind":"think","value":"draft"},{"kind":"lookup","value":"study"}]});
+        let (mut p, _) = prepare(&d, &args, "study", "1", T, &Visibility::default()).unwrap();
+        p.evaluate(json!({"decision":"continue","result":"unfinished draft"}), T).unwrap();
+        assert!(p.completed_answer().is_none());
+        p.result = "raw excerpt".into();
+        p.advance(T+1, "found");
+        assert!(p.completed_answer().is_none());
+        let (d, mut p) = setup(json!([{"kind":"think","value":"summary"}]));
+        let text = format!("{}尾句", "甲".repeat(710));
+        p.evaluate(json!({"decision":"continue","result":text}), T).unwrap();
+        p.save(&d.0).unwrap();
+        let mut v = Visibility::default();
+        let offset = chrono::FixedOffset::east_opt(0).unwrap();
+        assert!(activity_record(&d,&v,&p.id,&offset).unwrap().contains(&text));
+        v.hidden_messages.insert(p.source);
+        assert_eq!(activity_record(&d,&v,&p.id,&offset).unwrap_err(),"unknown_task");
+    }
+
     #[test]
     fn recovery_keeps_checks_and_rejects_invalid_drafts() {
         let (_, mut p) = setup(json!([{"kind":"think","value":"draft","format":"json","required":["title"]},
@@ -1853,7 +1967,7 @@ mod tests {
     #[test]
     fn linked_activity_preserves_first_observation_and_failures_through_later_steps() {
         let d = Dialogues(Connection::open_in_memory().unwrap());
-        init(&d.0).unwrap();
+        crate::storage::schema::init_dialogue_runtime(&d.0).unwrap();
         event(&d, "online", T).unwrap();
         let v = Visibility::default();
         let active = json!([{"id":"i1","kind":"personal"}]);
@@ -1911,7 +2025,7 @@ mod tests {
     #[test]
     fn paused_or_shared_intentions_do_not_authorize_personal_steps() {
         let d = Dialogues(Connection::open_in_memory().unwrap());
-        init(&d.0).unwrap();
+        crate::storage::schema::init_dialogue_runtime(&d.0).unwrap();
         let v = Visibility::default();
         let start = |active: &Value| {
             schedule_personal(
@@ -2006,7 +2120,7 @@ mod tests {
     #[test]
     fn personal_action_without_a_title_keeps_its_origin_and_validation() {
         let d = Dialogues(Connection::open_in_memory().unwrap());
-        init(&d.0).unwrap();
+        crate::storage::schema::init_dialogue_runtime(&d.0).unwrap();
         let plan = |value| prepare(&d, &json!({"op":"self","startWhen":"now",
             "steps":[{"kind":"pose","value":value,"durationSeconds":30}]}),
             "", "1", T, &Visibility::default());
@@ -2044,7 +2158,7 @@ mod tests {
     #[test]
     fn untitled_delegation_keeps_its_quote_and_waits_across_days() {
         let d = Dialogues(Connection::open_in_memory().unwrap());
-        init(&d.0).unwrap();
+        crate::storage::schema::init_dialogue_runtime(&d.0).unwrap();
         event(&d, "online", T).unwrap();
         let args = json!({"op":"create","quote":"later","startWhen":"online",
             "steps":[{"kind":"move","value":"left"}]});
@@ -2064,9 +2178,44 @@ mod tests {
         assert_eq!(pulse(&d, &a, &v, T+86402).unwrap()["action"]["value"], "left");
     }
     #[test]
+    fn a_relative_start_survives_reopening_and_gates_lookup_exactly_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timer.db");
+        let d = Dialogues::open(&path).unwrap();
+        let v = Visibility::default();
+        let args = json!({"op":"create","startWhen":"now","quote":"check the draft",
+            "steps":[{"kind":"wait","durationSeconds":30},{"kind":"workspace_lookup","query":"draft"},
+                {"kind":"think","instruction":"summarize"},{"kind":"tell","value":"$result"}]});
+        let (p, receipt) = prepare(&d,&args,"check the draft","1",T,&v).unwrap();
+        assert!(receipt.contains("按时等待"));
+        assert_eq!(p.steps[2].value, "summarize");
+        p.save(&d.0).unwrap();
+        drop(d);
+        let d = Dialogues::open(&path).unwrap();
+        event(&d,"online",T+10).unwrap();
+        let desktop = json!({"available":true,"awake":true,"idle":true});
+        pulse(&d,&desktop,&v,T+29).unwrap();
+        assert!(candidates(&d,T+29,&desktop,&[]).unwrap().is_empty());
+        pulse(&d,&desktop,&v,T+30).unwrap();
+        let ready = candidates(&d,T+30,&desktop,&[]).unwrap();
+        assert_eq!(ready.len(),1);
+        assert_eq!(ready[0].steps[ready[0].index].kind,"lookup");
+        assert_eq!(ready[0].steps[ready[0].index].value,"draft");
+        let history = parse_steps(json!([{"kind":"chat_history","value":"draft"}])).unwrap();
+        assert_eq!(history[0].kind, "history");
+    }
+
+    #[test]
+    fn step_aliases_cannot_overwrite_or_repurpose_instructions() {
+        assert_eq!(parse_steps(json!([{"kind":"think","value":"first","instruction":"second"}])).unwrap()[0].value,"first");
+        assert!(parse_steps(json!([{"kind":"move","query":"left"}])).is_err());
+        assert!(parse_steps(json!([{"kind":"lookup","value":"first","query":"second"}])).is_err());
+    }
+
+    #[test]
     fn declared_start_gates_background_work() {
         let d = Dialogues(Connection::open_in_memory().unwrap());
-        init(&d.0).unwrap();
+        crate::storage::schema::init_dialogue_runtime(&d.0).unwrap();
         event(&d, "online", T).unwrap();
         let mut args = json!({"op":"create","quote":"draft","goal":"draft","startWhen":"online",
             "steps":[{"kind":"lookup","value":"draft"},{"kind":"think","value":"draft"}]});

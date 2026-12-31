@@ -83,7 +83,7 @@ pub fn tool_definitions(
             "type": "function",
             "function": {
                 "name": "memory_plan",
-                "description": "Legacy tentative note only (does not schedule or execute). Prefer commitment for delegated/timed actions and project_update for multi-step personal projects.",
+                "description": "Save a personal intention you choose to carry across turns. This schedules and executes nothing. Use its returned id to link later actions or reconsider it.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -285,7 +285,7 @@ pub fn tool_definitions(
                         "interest_topic": { "type": "string" },
                         "interest_phase": { "type": "string", "enum": ["spark", "exploring", "deep", "resting", "dropped"] },
                         "interest_note": { "type": "string" },
-                        "diary_text": { "type": "string" }
+                        "diary_text": { "type": "string", "description":"Private reflection. Use only confirmed facts, current feelings or clearly framed imagination. Prior experiences and quotations require evidence. Schedule concrete activities separately." }
                     }
                 }
             }
@@ -331,7 +331,7 @@ pub fn tool_definitions(
             "type": "function",
             "function": {
                 "name": "project_update",
-                "description": "Create, advance, pause, complete, or abandon a long-horizon personal project (works even when all external tools are turned off). Break multi-step goals into 2-6 concrete verifiable steps with status, doneCriteria, and notes, and update status as you complete each step.",
+                "description": "Create, advance, pause, complete, or abandon a long-horizon personal project (works even when all external tools are turned off).",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -340,22 +340,8 @@ pub fn tool_definitions(
                         "motivation": { "type": "string" },
                         "status": { "type": "string", "enum": ["active", "paused", "done", "abandoned"] },
                         "progress_note": { "type": "string" },
-                        "next_step": { "type": "string" },
-                        "steps": {
-                            "type": "array",
-                            "maxItems": 12,
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "id": { "type": "string" },
-                                    "title": { "type": "string" },
-                                    "status": { "type": "string", "enum": ["pending", "in_progress", "done", "blocked"] },
-                                    "doneCriteria": { "type": "string" },
-                                    "note": { "type": "string" }
-                                },
-                                "required": ["title", "status"]
-                            }
-                        }
+                        "steps":{"type":"array","minItems":1,"maxItems":12,"description":"Replace the full checklist. Keep stable ids. Include concrete results in done notes.","items":{"type":"object","required":["id","title","status"],"properties":{"id":{"type":"string"},"title":{"type":"string"},"status":{"enum":["pending","in_progress","blocked","done"]},"doneCriteria":{"type":"string"},"note":{"type":"string"}}}},
+                        "next_step": { "type": "string" }
                     },
                     "required": ["status"]
                 }
@@ -909,19 +895,18 @@ pub fn tool_definitions(
 
     if !is_background{
         let mut step_schema = json!({"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["kind"],"additionalProperties":false,"properties":{
-                    "alternatives":{"type":"array","description":"Only lookup/history. Up to two alternate query strings from the current user message.","maxItems":2,"items":{"type":"string"}},
+                    "alternatives":{"type":"array","description":"Optional fallback search terms copied verbatim from the user.","maxItems":2,"items":{"type":"string"}},
                     "flexible":{"type":"boolean","description":"Only set true when alternative sources have equal priority and the user allows reordering. Never change a prescribed order."},
                     "required":{"type":"array","description":"Only think. Exact strings the user requires in the final output. Never put $result here.","maxItems":8,"items":{"type":"string"}},
                     "format":{"type":"string","description":"Only think when JSON output was requested.","enum":["json"]},
                     "reading":{"type":"string","description":"Only think for an explicit subscription note term. Omit for document searches."},
-                    "kind":{"type":"string","enum":["wait","pose","move","lookup","history","think","tell","ask"]},"value":{"type":"string","description":"Search term for lookup/history, instructions for think, $result to deliver analysis."},"at":{"type":"string","format":"date-time"},"until":{"type":"string","format":"date-time"},"durationSeconds":{"type":"integer","minimum":1,"description":"Relative wait or maintained pose/move. Omit until."},"when":{"type":"string","description":"Step condition. online waits for the NEXT connection.","enum":["idle","awake","online"]}}}});
+                    "kind":{"type":"string","enum":["wait","pose","move","workspace_lookup","chat_history","think","tell","ask","elapsed_on_say"]},"value":{"type":"string","description":"Search term for workspace_lookup or chat_history, instructions for think, $result to deliver analysis."},"at":{"type":"string","format":"date-time"},"until":{"type":"string","format":"date-time"},"durationSeconds":{"type":"integer","minimum":1,"description":"Relative wait or maintained pose/move. Omit until."},"when":{"type":"string","description":"Step condition. online waits for the NEXT connection.","enum":["idle","awake","online"]}}}});
         let description = &mut step_schema["items"]["properties"]["value"]["description"];
         *description = json!(format!("{} move: left, center, right. pose: {}.",
             description.as_str().unwrap_or_default(), crate::commitments::POSES.join(", ")));
         tools.push(json!({"type":"function","function":{
-            "name":"commitment","description":"Schedule work to happen later, including any delayed lookup or check. Call this before doing the work. Persist a delegated goal or control an existing one. Batch independent create calls together. Encode the start constraint in startWhen, never only in goal. For analysis use think followed by tell with value $result. Never write prose in tell after think. Otherwise call alone. For op self omit quote. Otherwise quote the user exactly. Follow the step contract in the system instructions.",
-            "parameters":{"type":"object","additionalProperties":false,"required":["op","startWhen"],"properties":{
-                "startWhen":{"type":"string","enum":["now","online","idle","awake","scheduled"],"description":"Choose separately for each goal. online = NEXT connection or restart, not this session. scheduled = a timed wait or at on step one. For controls use now."},
+            "name":"commitment","description":"Persist a delegated goal, including delayed checks, or control a saved plan. The first step determines the start. A relative delay is a wait step with durationSeconds. Batch independent creates together. For self omit quote, otherwise quote the user exactly. If the user wants elapsed time from this message only when you next choose to speak, use create with the single step elapsed_on_say. No wait, self or alarm.",
+            "parameters":{"type":"object","additionalProperties":false,"required":["op"],"properties":{
                 "delivery":{"type":"string","enum":["report","save"],"description":"For research requests use report with lookup then think for delivery. Use save only for explicit collection without notification."},
                 "op":{"type":"string","enum":["create","self","replace","pause","resume","cancel","confirm"]},"quote":{"type":"string"},"goal":{"type":"string","maxLength":180,"description":"Concise, distinct title. Required for self. If omitted on create, the verified user quote becomes the title."},"id":{"type":"string"},"priority":{"type":"integer","minimum":0,"maximum":2},
                 "steps":step_schema

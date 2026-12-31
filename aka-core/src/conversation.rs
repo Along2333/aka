@@ -84,19 +84,9 @@ fn library() -> &'static Library {
         .expect("invalid bundled voice examples"))
 }
 
-pub fn background_voice() -> String {
-    let bank = library();
-    format!("\n{} {}\n", bank.perspective, bank.delivery)
-}
-
 pub fn perspective() -> String {
     let bank = library();
-    let anchors = bank.examples.iter().filter(|row| row[0] != "reference").collect::<Vec<_>>();
-    let mut obj = json!({"perspective": bank.perspective, "optionalDelivery": bank.delivery, "examples": anchors});
-    if !bank.serious_lens.is_empty() {
-        obj["seriousLens"] = json!(bank.serious_lens);
-    }
-    obj.to_string()
+    format!("\n{} {}\n", bank.perspective, bank.delivery)
 }
 
 fn strip_cues(text: &str) -> &str {
@@ -259,7 +249,7 @@ pub fn turn_anchor(data: &Value, visible_turns: usize) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(library().serious_lens.as_str());
-    if !lens.is_empty() && (serious_sustained || visible_turns >= 8) {
+    if serious_sustained && !lens.is_empty() {
         parts.push(lens.to_owned());
     }
     if has_convergence {
@@ -361,7 +351,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn examples_are_scoped_to_direct_desktop_chat() {
+    fn voice_is_shared_by_chat_and_outreach_but_not_private_focus() {
         use crate::model::build_system_prompt;
         let mut ctx = crate::mind::Context::default();
         let build = |ctx: &crate::mind::Context, source| {
@@ -370,12 +360,53 @@ mod tests {
         let examples = &perspective();
         let library: Value = serde_json::from_str(include_str!("voice-examples.json")).unwrap();
         assert!(library["examples"].as_array().unwrap().iter().all(|row| row.as_array().unwrap().len() == 3));
-        assert!(!build(&ctx, Source::User).contains(examples));
         ctx.data = Some(json!({"conversationSignals": {}, "backgroundPolicy":{"sharing":false}}));
         assert!(build(&ctx, Source::User).contains(examples));
+        ctx.data.as_mut().unwrap()["backgroundPolicy"]["sharing"] = json!(true);
+        let spontaneous = build(&ctx, Source::Reflection);
+        assert!(spontaneous.contains(examples));
+        assert!(spontaneous.contains(crate::model_text::SOCIAL_VOICE));
+        ctx.data.as_mut().unwrap()["backgroundPolicy"]["sharing"] = json!(false);
         let quiet = build(&ctx, Source::Reflection);
         assert!(!quiet.contains(examples));
         assert!(!quiet.contains(crate::model_text::SOCIAL_VOICE));
+    }
+
+    #[test]
+    fn each_voice_example_is_reachable_without_recent_history() {
+        let bank = library();
+        for [scene, inputs, line] in &bank.examples {
+            assert!(inputs.split_whitespace().any(|input| {
+                rhythm(input, &[], false) == Some(line.as_str())
+            }), "unreachable example: {scene}");
+        }
+        for [scene, input, line] in &bank.serious_examples {
+            assert_eq!(rhythm(input, &[], true), Some(line.as_str()), "{scene}");
+        }
+    }
+
+    #[test]
+    fn a_boundary_can_replace_a_recent_joke_without_reusing_it() {
+        let mut h = sample();
+        let view = Visibility::default();
+        let data = json!({"learningAllowed":false});
+        let turn = h.turns.last_mut().unwrap();
+        turn.text = "偷懒了".to_owned();
+        turn.reply = rhythm(&turn.text, &[], false).unwrap().to_owned();
+        let expected = rhythm("别叫我", &[], false).unwrap();
+        assert_ne!(expected, turn.reply);
+        let signals = frame(&data, &h, &view, "别叫我小笨蛋");
+        assert_eq!(signals["thread"]["fictionalRhythm"], expected);
+        assert_eq!(rhythm("别叫我小笨蛋", &[], false), Some(expected));
+        for (request, refusal, boundary) in [
+            ("快夸我", "我不是想让你表扬我", "别夸我"),
+            ("快逗我笑", "别逗我笑", "别逗我"),
+        ] {
+            let accepted = rhythm(request, &[], false).unwrap();
+            let declined = rhythm(refusal, &[], false).unwrap();
+            assert_ne!(accepted, declined);
+            assert_eq!(Some(declined), rhythm(boundary, &[], false));
+        }
     }
 
     #[test]
@@ -406,7 +437,7 @@ mod tests {
     fn sample() -> History {
         let mut h = History::default();
         for (question, reply) in [("one","[sad] Hmm?"),("two","[calm] Okay."),("three","[joy] Hmm!")] {
-            h.append(Turn { delivery_id: None, task_ids: None, memory_id:None, references:vec![],
+            h.append(Turn { replied_at: None, delivery_id: None, task_ids: None, memory_id:None, references:vec![],
                 source:Source::User, text:question.into(), reply:reply.into() });
         }
         h
@@ -453,7 +484,7 @@ mod tests {
         let long_u = "我觉得在设计长期陪伴系统时，最重要的是把记忆边界和行为约束写死，否则模型一到长对话就容易飘。";
         let long_a = "本质上这确实是一个权衡，换个角度看：1. 边界要清楚；2. 也要留出灵活空间。";
         for _ in 0..4 {
-            h.append(Turn {
+            h.append(Turn { replied_at: None,
                 delivery_id: None, task_ids: None,
                 memory_id: None,
                 references: vec![],
@@ -470,6 +501,7 @@ mod tests {
         assert_eq!(a["convergenceSignals"]["mirroredStructure"], true);
         assert!(a["thread"]["fictionalRhythm"].is_string());
 
+        // Withdrawing all turns must clear convergence and serious rhythm evidence.
         for t in &mut h.turns {
             t.memory_id = Some("hidden".into());
         }
@@ -487,7 +519,7 @@ mod tests {
 
         let long_chat = turn_anchor(&calm, 8).unwrap();
         assert!(long_chat.contains("Literal-first"));
-        assert!(long_chat.contains("serious discussion"));
+        assert!(!long_chat.contains(&library().serious_lens));
         assert!(long_chat.chars().count() < 600);
 
         let conv = json!({
@@ -501,5 +533,12 @@ mod tests {
         assert!(anchor.contains("Literal-first"));
         assert!(anchor.contains("Break mirrored phrasing"));
         assert!(!anchor.contains("Custom lens"));
+
+        let deep = json!({
+            "seriousLens": "Custom lens: test edge cases first.",
+            "conversationSignals": {"sustainedTurns": 4, "recentExchangeMedianChars": 60}
+        });
+        let deep_anchor = turn_anchor(&deep, 4).unwrap();
+        assert!(deep_anchor.contains("Custom lens: test edge cases first."));
     }
 }

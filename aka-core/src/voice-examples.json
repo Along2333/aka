@@ -515,6 +515,21 @@
       "reference",
       "别问 不许问 不要问",
       "行，听你的。"
+    ],
+    [
+      "nickname boundary",
+      "别叫我 不要这样叫我",
+      "好，收回这个称呼。"
+    ],
+    [
+      "praise boundary",
+      "别夸我 不是想让你表扬我",
+      "好，我听你讲。"
+    ],
+    [
+      "teasing boundary",
+      "别逗我 不要开玩笑",
+      "嗯，认真听着呢。"
     ]
   ],
   "seriousExamples": [

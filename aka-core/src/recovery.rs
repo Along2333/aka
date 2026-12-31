@@ -31,8 +31,6 @@ fn digest(file: &Path) -> Result<String, &'static str> {
 
 // Trust originates in the active profile, never in the candidate file or its filename.
 fn profile(store: &Store) -> Result<String, &'static str> {
-    store.0.execute_batch("CREATE TABLE IF NOT EXISTS snapshot_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), profile TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS snapshot_checks(name TEXT PRIMARY KEY,profile TEXT NOT NULL,digest TEXT NOT NULL);").map_err(|_|ERR)?;
     store
         .0
         .execute(
@@ -139,9 +137,9 @@ fn pair(file: &Path, chat: &Path) -> Reply {
     if !db.table_exists(None, "paired_snapshot").map_err(|_| ERR)? {
         return Ok(json!({"full":false,"documents":docs}));
     }
-    let (hash, alarms): (String, bool) = db
+    let (hash, alarms): (String, Option<Vec<u8>>) = db
         .query_row(
-            "SELECT digest,alarms IS NOT NULL FROM paired_snapshot",
+            "SELECT digest,alarms FROM paired_snapshot",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -153,7 +151,10 @@ fn pair(file: &Path, chat: &Path) -> Reply {
     let mut out = counts(&readonly(chat)?)?;
     out["full"] = json!(true);
     out["documents"] = json!(docs);
-    out["alarms"] = json!(alarms);
+    if let Some(bytes) = &alarms {
+        crate::alarms::AlarmFile::decode(bytes)?;
+    }
+    out["alarms"] = json!(alarms.is_some());
     Ok(out)
 }
 pub fn preview(store: &Store, root: &Path, name: &str) -> Reply {
@@ -206,7 +207,10 @@ pub fn snapshot(store: &Store, root: &Path, auto: bool) -> Reply {
                 .execute("VACUUM recent INTO ?1", [chat.to_str().ok_or(ERR)?])
                 .map_err(|_| ERR)?;
             let alarms = match fs::read(root.join("alarms.json")) {
-                Ok(bytes) => Some(bytes),
+                Ok(bytes) => {
+                    crate::alarms::AlarmFile::decode(&bytes)?;
+                    Some(bytes)
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(_) => return Err(ERR),
             };
@@ -219,7 +223,7 @@ pub fn snapshot(store: &Store, root: &Path, auto: bool) -> Reply {
             }
             {
                 let copy = Connection::open(&temp).map_err(|_| ERR)?;
-                copy.execute_batch("DROP TABLE IF EXISTS paired_snapshot; CREATE TABLE paired_snapshot(digest TEXT NOT NULL,alarms BLOB)").map_err(|_|ERR)?;
+                crate::storage::schema::init_paired_snapshot(&copy).map_err(|_| ERR)?;
                 copy.execute(
                     "INSERT INTO paired_snapshot VALUES(?1,?2)",
                     params![digest(&chat)?, alarms],

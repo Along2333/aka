@@ -106,6 +106,14 @@ impl Plans {
         Ok(())
     }
 
+    pub fn visible(&self, view: &crate::journal::Visibility) -> Vec<Value> {
+        self.intentions.iter().filter_map(|p| {
+            let row = json!({"id":p.id,"kind":p.kind,"summary":p.summary,"note":p.note,
+                "status":p.status,"updatedAt":p.updated_at,"createdAt":p.created_at});
+            view.line(&row.to_string()).then_some(row)
+        }).collect()
+    }
+
     pub fn active(&self) -> Vec<Value> {
         self.intentions
             .iter()

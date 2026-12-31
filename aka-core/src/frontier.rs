@@ -282,9 +282,13 @@ pub enum Certainty {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Lesson {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_intention: Option<String>,
     pub id: String,
     pub situation: String,
     pub insight: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<Value>,
     pub certainty: Certainty,
     #[serde(default)]
     pub evidence: Vec<String>,
@@ -295,22 +299,52 @@ pub struct Lesson {
     pub updated_at: String,
 }
 
+impl Lesson {
+    // The host retains all revisions. Older interpretations cannot substantiate the current one.
+    pub fn current(&self) -> Value {
+        let mut row = json!({"id":self.id,"insight":self.insight,"certainty":self.certainty,
+            "updatedAt":self.updated_at,"authoredBy":"assistant"});
+        if let Some(id) = &self.origin_intention { row["originIntention"] = json!(id); }
+        if !self.situation.is_empty() && !(self.revisions.is_empty() && self.evidence.len() > 1) {
+            row["situation"] = json!(self.situation);
+        }
+        if let Some(note) = self.evidence.last() { row["lastReportedEvidence"] = json!(note); }
+        if let Some(prior) = self.revisions.last() {
+            row["priorInterpretation"] = json!({"asOf":prior["updatedAt"],"certainty":prior["certainty"],
+                "insight":prior["insight"]});
+        } else if self.evidence.len() > 1 {
+            // Legacy lessons kept supporting notes but no snapshots of the former judgement.
+            let earlier = &self.evidence[..self.evidence.len()-1];
+            row["historicalReports"] = json!(&earlier[earlier.len().saturating_sub(2)..]);
+            row["priorInterpretation"] = Value::Null;
+        }
+        if let Some(note) = self.counterexamples.last() { row["lastCounterexample"] = json!(note); }
+        row
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct ProjectStep {
     pub id: String,
     pub title: String,
-    /// `"pending"` | `"in_progress"` | `"done"` | `"blocked"`
     pub status: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub done_criteria: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(default)]
+    pub done_criteria: String,
+    #[serde(default)]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_intention: Option<String>,
+    #[serde(default, skip_serializing_if="Vec::is_empty")]
+    pub steps: Vec<ProjectStep>,
     pub id: String,
     pub title: String,
     pub motivation: String,
@@ -320,8 +354,6 @@ pub struct Project {
     pub progress_notes: Vec<String>,
     #[serde(default)]
     pub next_step: String,
-    #[serde(default)]
-    pub steps: Vec<ProjectStep>,
     pub updated_at: String,
 }
 
@@ -606,6 +638,7 @@ impl FrontierState {
         certainty: Certainty,
         evidence: Option<String>,
         supersedes: Option<String>,
+        pursuing: Option<&str>,
         now: DateTime<FixedOffset>,
     ) -> Result<Lesson, &'static str> {
         let situation = situation.trim();
@@ -613,11 +646,18 @@ impl FrontierState {
         if situation.is_empty() || insight.is_empty() {
             return Err("invalid_lesson");
         }
+        if let Some(old) = &supersedes {
+            let previous = self.lessons.iter_mut().find(|l| l.id == *old && l.certainty != Certainty::Retracted)
+                .ok_or("unknown_lesson")?;
+            previous.certainty = Certainty::Retracted;
+        }
         let id = self.alloc_id("l");
         let lesson = Lesson {
+            origin_intention: pursuing.map(str::to_owned),
             id,
             situation: situation.to_owned(),
             insight: insight.to_owned(),
+            revisions: Vec::new(),
             certainty,
             evidence: evidence.into_iter().filter(|s| !s.trim().is_empty()).collect(),
             counterexamples: Vec::new(),
@@ -643,6 +683,11 @@ impl FrontierState {
             .iter_mut()
             .find(|l| l.id == id)
             .ok_or("unknown_lesson")?;
+        let previous = lesson.current();
+        if revised_insight.as_deref().is_some_and(|s| !s.trim().is_empty() && s.trim() != lesson.insight)
+            && narrowed_situation.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            lesson.situation.clear();
+        }
         lesson.certainty = new_certainty;
         if let Some(sit) = narrowed_situation.filter(|s| !s.trim().is_empty()) {
             lesson.situation = sit.trim().to_owned();
@@ -651,12 +696,19 @@ impl FrontierState {
             lesson.insight = ins.trim().to_owned();
         }
         if let Some(ce) = counterexample.filter(|s| !s.trim().is_empty()) {
-            lesson.counterexamples.push(ce.trim().to_owned());
+            if lesson.counterexamples.last().is_none_or(|old| old != ce.trim()) {
+                lesson.counterexamples.push(ce.trim().to_owned());
+            }
         }
         if let Some(ev) = evidence.filter(|s| !s.trim().is_empty()) {
-            lesson.evidence.push(ev.trim().to_owned());
+            if lesson.evidence.last().is_none_or(|old| old != ev.trim()) {
+                lesson.evidence.push(ev.trim().to_owned());
+            }
         }
-        lesson.updated_at = now.to_rfc3339();
+        if previous != lesson.current() {
+            lesson.revisions.push(previous);
+            lesson.updated_at = now.to_rfc3339();
+        }
         Ok(lesson.clone())
     }
 
@@ -831,6 +883,55 @@ impl FrontierState {
         Ok(entry)
     }
 
+    pub fn set_steps(&mut self, id: &str, value: &serde_json::Value, explicit_next: bool) -> Result<Project, &'static str> {
+        let p = self.projects.iter_mut().find(|p| p.id == id).ok_or("unknown_project")?;
+        let steps: Vec<ProjectStep> = serde_json::from_value(value.clone()).map_err(|_|"invalid_checklist")?;
+        let mut ids = std::collections::HashSet::new();
+        if steps.is_empty() || steps.len()>12 || steps.iter().filter(|s|s.status=="in_progress").count()>1 ||
+            steps.iter().any(|s| s.id.trim().is_empty() || s.id.len()>48 || !ids.insert(s.id.trim())
+                || s.title.trim().is_empty() || s.title.chars().count()>160 || s.note.chars().count()>400
+                || s.done_criteria.chars().count()>240 || !matches!(s.status.as_str(),"pending"|"in_progress"|"done"|"blocked")
+                || (s.status=="done" && s.note.trim().is_empty()) || (p.status=="done" && s.status!="done")) {
+            return Err("invalid_checklist");
+        }
+        if !explicit_next {
+            p.next_step = steps.iter().find(|s|s.status=="in_progress").or_else(||steps.iter().find(|s|s.status=="pending"))
+                .map(|s|s.title.clone()).unwrap_or_default();
+        }
+        p.steps = steps;
+        Ok(p.clone())
+    }
+
+    pub fn project_target(&self, id: Option<&str>, pursuing: Option<&str>, plans: &[Value], tasks: &Value)
+        -> Result<(Option<String>, Option<String>, Option<String>), &'static str>
+    {
+        let id = id.map(str::trim).filter(|s| !s.is_empty());
+        let task = id.and_then(|s| tasks.as_array()?.iter().find(|t| t["id"] == s && t["origin"] == "self"));
+        let activity = task.and_then(|t| t["id"].as_str());
+        let alias = id.filter(|s| plans.iter().any(|p| p["id"] == *s))
+            .or_else(||task.and_then(|t|t["intentionId"].as_str()));
+        let active = |i: &str| plans.iter().any(|p| p["id"] == i && p["kind"] == "personal" && p["status"] == "active");
+        if alias.zip(pursuing).is_some_and(|(a,b)| a != b) { return Err("conflicting_intention"); }
+        let intention = alias.or(pursuing);
+        if intention.is_some_and(|i| !active(i)) { return Err("inactive_intention"); }
+        let linked = activity.and_then(|a| self.projects.iter().find(|p| p.origin_activity.as_deref() == Some(a)));
+        let project = if linked.is_some() {
+            linked
+        } else if let Some(i) = alias {
+            let mut matching = self.projects.iter().filter(|p| p.origin_intention.as_deref() == Some(i)
+                && matches!(p.status.as_str(), "active" | "paused"));
+            let first = matching.next();
+            if matching.next().is_some() { return Err("ambiguous_project"); }
+            first
+        } else if let Some(pid) = id.filter(|_| activity.is_none()) {
+            Some(self.projects.iter().find(|p| p.id == pid).ok_or("unknown_project")?)
+        } else { None };
+        let origin = project.and_then(|p| p.origin_intention.as_deref());
+        if origin.zip(intention).is_some_and(|(a,b)| a != b) { return Err("conflicting_intention"); }
+        Ok((project.map(|p| p.id.clone()), intention.or(origin.filter(|i| active(i))).map(str::to_owned),
+            activity.map(str::to_owned)))
+    }
+
     pub fn upsert_project(
         &mut self,
         id: Option<&str>,
@@ -839,6 +940,8 @@ impl FrontierState {
         status: &str,
         progress_note: Option<String>,
         next_step: Option<String>,
+        pursuing: Option<&str>,
+        activity: Option<&str>,
         now: DateTime<FixedOffset>,
     ) -> Result<Project, &'static str> {
         let status = match status.trim() {
@@ -846,7 +949,10 @@ impl FrontierState {
             _ => "active",
         };
         let now_str = now.to_rfc3339();
-        if let Some(pid) = id.map(str::trim).filter(|s| !s.is_empty()) {
+        let same = pursuing.and_then(|i| self.projects.iter().find(|p|
+            p.origin_intention.as_deref() == Some(i) && p.title == title.trim()
+                && matches!(p.status.as_str(), "active" | "paused")).map(|p|p.id.clone()));
+        if let Some(pid) = id.map(str::trim).filter(|s| !s.is_empty()).or(same.as_deref()) {
             let proj = self
                 .projects
                 .iter_mut()
@@ -858,9 +964,7 @@ impl FrontierState {
             if !motivation.trim().is_empty() {
                 proj.motivation = motivation.trim().to_owned();
             }
-            if status=="done" && proj.steps.iter().any(|s|s.status!="done"){
-                return Err("unfinished_steps");
-            }
+            if status=="done" && proj.steps.iter().any(|s|s.status!="done"){return Err("unfinished_steps")}
             proj.status = status.to_owned();
             if let Some(note) = progress_note.filter(|s| !s.trim().is_empty()) {
                 if proj.progress_notes.last().is_none_or(|last| last!=note.trim()) {
@@ -881,6 +985,9 @@ impl FrontierState {
         }
         let pid = self.alloc_id("p");
         let proj = Project {
+            origin_activity: activity.map(str::to_owned),
+            origin_intention: pursuing.map(str::to_owned),
+            steps: Vec::new(),
             id: pid,
             title: title.trim().to_owned(),
             motivation: motivation.trim().to_owned(),
@@ -890,71 +997,10 @@ impl FrontierState {
                 .filter(|s| !s.trim().is_empty())
                 .collect(),
             next_step: next_step.unwrap_or_default().trim().to_owned(),
-            steps: Vec::new(),
             updated_at: now_str,
         };
         self.projects.push(proj.clone());
         Ok(proj)
-    }
-
-    pub fn set_project_steps(
-        &mut self,
-        id: &str,
-        steps: Vec<ProjectStep>,
-        sync_next: bool,
-        now: DateTime<FixedOffset>,
-    ) -> Result<Project, &'static str> {
-        let proj = self
-            .projects
-            .iter_mut()
-            .find(|p| p.id == id)
-            .ok_or("unknown_project")?;
-        if steps.len() > 12 {
-            return Err("too_many_project_steps");
-        }
-        let mut clean = Vec::with_capacity(steps.len());
-        for (idx, step) in steps.into_iter().enumerate() {
-            let title = step.title.trim();
-            if title.is_empty() || title.chars().count() > 200 {
-                return Err("invalid_project_step");
-            }
-            let sid = if step.id.trim().is_empty() {
-                format!("s{}", idx + 1)
-            } else {
-                step.id.trim().chars().take(24).collect()
-            };
-            let status = match step.status.trim() {
-                "pending" | "in_progress" | "done" | "blocked" => step.status.trim().to_owned(),
-                _ => "pending".to_owned(),
-            };
-            let done_criteria = step
-                .done_criteria
-                .map(|c| c.trim().chars().take(200).collect::<String>())
-                .filter(|c| !c.is_empty());
-            let note = step
-                .note
-                .map(|n| n.trim().chars().take(300).collect::<String>())
-                .filter(|n| !n.is_empty());
-            clean.push(ProjectStep {
-                id: sid,
-                title: title.to_owned(),
-                status,
-                done_criteria,
-                note,
-            });
-        }
-        if sync_next {
-            if let Some(first_open) = clean
-                .iter()
-                .find(|s| s.status == "in_progress")
-                .or_else(|| clean.iter().find(|s| s.status == "pending"))
-            {
-                proj.next_step = first_open.title.clone();
-            }
-        }
-        proj.steps = clean;
-        proj.updated_at = now.to_rfc3339();
-        Ok(proj.clone())
     }
 
     pub fn add_seed(
@@ -1136,10 +1182,12 @@ impl FrontierState {
             .iter()
             .filter(|b| !self.tombstones.contains(&b.id) && b.active && !b.is_expired_at(now))
             .collect();
-        let active_lessons: Vec<&Lesson> = self
+        let active_lessons: Vec<_> = self
             .lessons
             .iter()
-            .filter(|l| !self.tombstones.contains(&l.id) && l.certainty != Certainty::Retracted)
+            .filter(|l| !self.tombstones.contains(&l.id) && l.certainty != Certainty::Retracted
+                && !self.lessons.iter().any(|new| new.supersedes.as_deref() == Some(&l.id)))
+            .map(Lesson::current)
             .collect();
         let active_projects: Vec<&Project> = self
             .projects
@@ -1217,6 +1265,13 @@ mod tests {
     /// 4. Stale background task attempts commit at R1 -> rejected with `revision_conflict`; nightly consolidation runs twice idempotently + store reloads.
     /// 5. Simulated Thu night (blocked), Fri night (allowed), next week (allowed).
     /// 6. Explicit forget -> permanently removed, tombstoned, never resurrected after consolidation/reload.
+    #[test]
+    fn old_project_needs_no_checklist() {
+        let old=serde_json::json!({"id":"p1","title":"sample","motivation":"","status":"active","updatedAt":"2025-02-01","nextStep":"read"});
+        let p:Project=serde_json::from_value(old).unwrap();
+        assert!(p.steps.is_empty());
+        assert_eq!(p.next_step,"read");
+    }
     #[test]
     fn golden_six_step_exam_boundary_concurrency_and_forget() {
         let dir = tempdir().unwrap();
@@ -1344,6 +1399,7 @@ mod tests {
                 Certainty::Candidate,
                 Some("上次直接给方案用户显得敷衍".into()),
                 None,
+                None,
                 t0,
             )
             .unwrap();
@@ -1411,45 +1467,5 @@ mod tests {
         let mut pruned = reloaded;
         pruned.consolidate(t25);
         assert!(pruned.recent_actions.is_empty());
-    }
-
-    #[test]
-    fn project_steps_are_backward_compatible_and_sync_next_step() {
-        let legacy = r#"{"id":"p1","title":"旧项目","motivation":"自发","status":"active","progressNotes":[],"nextStep":"旧下一步","updatedAt":"2026-12-20T10:00:00+08:00"}"#;
-        let parsed: Project = serde_json::from_str(legacy).expect("legacy project without steps should deserialize");
-        assert!(parsed.steps.is_empty());
-        assert_eq!(parsed.next_step, "旧下一步");
-
-        let offset = FixedOffset::east_opt(8 * 3600).unwrap();
-        let now = offset.with_ymd_and_hms(2026, 12, 22, 10, 0, 0).unwrap();
-        let mut st = FrontierState::default();
-        let proj = st
-            .upsert_project(None, "整理笔记", "自发", "active", None, None, now)
-            .unwrap();
-        let updated = st
-            .set_project_steps(
-                &proj.id,
-                vec![
-                    ProjectStep {
-                        id: "s1".into(),
-                        title: "回顾旧笔记".into(),
-                        status: "done".into(),
-                        done_criteria: None,
-                        note: Some("已完成".into()),
-                    },
-                    ProjectStep {
-                        id: "s2".into(),
-                        title: "提炼主题清单".into(),
-                        status: "in_progress".into(),
-                        done_criteria: Some("列出 3 个主题".into()),
-                        note: None,
-                    },
-                ],
-                true,
-                now,
-            )
-            .unwrap();
-        assert_eq!(updated.steps.len(), 2);
-        assert_eq!(updated.next_step, "提炼主题清单");
     }
 }

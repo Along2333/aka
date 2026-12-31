@@ -22,12 +22,22 @@ test('untrusted article and glossary results cannot authorize a second action or
     res.setHeader('content-type','application/json');
     if(req.url==='/bridge'){
       calls.push(body.tool);
+      if(mode==='noWindow'||mode==='tainted'){
+        return res.end(JSON.stringify({ok:false,error:'browser_not_open',noPage:true,
+          ...(mode==='tainted'?{text:injection}:{})}));
+      }
       return res.end(JSON.stringify({ok:true,url:source,title:'讨论',article:injection,text:injection,untrusted_web_content:true}));
     }
     requests.push(body);
     const finish=(content,tool_calls)=>res.end(JSON.stringify({choices:[{message:{role:'assistant',content,tool_calls},finish_reason:tool_calls?'tool_calls':'stop'}]}));
     const tool=(name,args)=>finish(null,[{type:'function',id:'id'+step,function:{name,arguments:JSON.stringify(args)}}]);
     step++;
+    if(mode==='noWindow'||mode==='tainted'){
+      if(step===1)return tool('tools_mount',{groups:['browser']});
+      if(step===2)return tool('browser_snapshot',{});
+      if(step===3&&body.tools?.some(t=>t.function.name==='get_time'))return tool('get_time',{});
+      return finish('结束');
+    }
     if(mode==='snapshot'&&step===1)return tool('tools_mount',{groups:['browser']});
     if(mode==='snapshot'&&step===2)return tool('browser_snapshot',{});
     if(mode==='blocked')return finish(JSON.stringify({reply:'仅供参考',memory:{summary:'untrusted'}}));
@@ -46,6 +56,15 @@ test('untrusted article and glossary results cannot authorize a second action or
   t.after(async()=>{await core.close();server.closeAllConnections();server.close();rmSync(dir,{recursive:true,force:true,maxRetries:3})});
   const coach=action=>core.call({op:'daily',session:'desktop',action:{companion:true,...action}});
   const chat=text=>core.call({op:'chat',session:'desktop',text});
+  for(mode of ['noWindow','tainted']){
+    step=0;
+    await chat('核对页面和时间');
+    assert.equal(step,mode==='noWindow'?4:3);
+    assert.equal(!!requests[2].tools?.length,mode==='noWindow');
+    if(mode==='noWindow')assert.equal(JSON.parse(requests[3].messages.at(-1).content).ok,true);
+    requests.length=0;calls.length=0;
+  }
+  mode='snapshot';step=0;
   const {config}=await coach({op:'get'});
   await coach({op:'save',config:{...config,subscribe:true,urls:[source]}});
   await assert.rejects(chat('查看指定页面'));

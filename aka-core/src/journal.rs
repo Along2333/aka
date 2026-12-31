@@ -201,6 +201,8 @@ pub struct Visibility {
     pub active: HashSet<String>,
     pub blocked: HashSet<String>,
     pub hidden_messages: HashSet<String>,
+    // Only supersession allows independent receipts to outlive a hidden source.
+    pub corrected_messages: HashSet<String>,
 }
 
 impl Visibility {

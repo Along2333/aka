@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
@@ -10,11 +11,12 @@ async function fixture(t) {
   mkdirSync(base,{recursive:true});
   const dir=mkdtempSync(join(base,'task-'));
   const exe=process.env.AKA_TEST_CORE_EXE || join(process.env.CARGO_TARGET_DIR || resolve(import.meta.dirname,'../target'),'debug','aka-core.exe');
-  const replies=[], reviews=[], contexts=[];
+  const replies=[], reviews=[], contexts=[], requests=[];
   const server=createServer(async(req,res)=>{
     const chunks=[];
     for await (const chunk of req) chunks.push(chunk);
     const {messages,tools}=JSON.parse(Buffer.concat(chunks));
+    requests.push(messages);
     const memory=messages[0].content.split('<memory_context>\n')[1];
     if(memory) contexts.push(JSON.parse(memory.split('\n</memory_context>')[0]));
     const review=messages[0].content.includes('Review the delegated task');
@@ -31,7 +33,7 @@ async function fixture(t) {
     res.end(JSON.stringify({choices:[{message,finish_reason:call?'tool_calls':'stop'}]}));
   });
   await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
-  const start=()=>openCore(exe,dir,{url:'http://127.0.0.1:'+server.address().port+'/v1/chat/completions',name:'fixture'});
+  const start=onEvent=>openCore(exe,dir,{url:'http://127.0.0.1:'+server.address().port+'/v1/chat/completions',name:'fixture'},onEvent);
   let core=start();
   t.after(async()=>{await core.close();server.close();rmSync(dir,{recursive:true,force:true,maxRetries:2})});
   const call=(op,x={})=>core.call(op==='frontier'?{op,...x}:{op,session:'desktop',...x});
@@ -44,7 +46,7 @@ async function fixture(t) {
     assert.match(answer.reply,/已安排/);
     return (await tasks()).tasks.find(x=>x.goal===goal).id;
   };
-  return {daily,call,plan,tasks,pulse,reviews,replies,contexts,restart:async()=>{await core.close();core=start()}};
+  return {dir,requests,raw:q=>core.call(q),daily,call,plan,tasks,pulse,reviews,replies,contexts,restart:async onEvent=>{await core.close();core=start(onEvent)}};
 }
 test('desktop verifies state on reconnect, pauses, confirms and never duplicates delivery',async t=>{
   const {plan,tasks,pulse,restart,daily}=await fixture(t);
@@ -89,6 +91,119 @@ test('a delegated search feeds a budgeted independent review and verified delive
   await pulse({ack:action.token});
   assert.equal((await tasks()).tasks[0].state,'done');
   assert.equal((await call('autonomy')).used,1);
+});
+test('after restart both record paths recall the delivered answer without repeating the lookup',async t=>{
+  const f=await withTools(t);
+  await f.call('autonomy',{seconds:600,quietFrom:'00:00',quietUntil:'00:00',dailyBudget:1});
+  const id=await f.plan('回查聊天里的溪桥，再汇报暗号',[
+    {kind:'history',value:'溪桥'},{kind:'think',value:'提取暗号'},{kind:'tell',value:'$result'}],true);
+  const answer='溪桥的暗号是松墨七。';
+  f.replies.push({decision:'continue',result:answer});
+  let action;
+  await eventually(async()=>!!(action=(await f.pulse()).action));
+  assert.equal(action.value,answer);
+  await f.pulse({ack:action.token});
+  const saved=(await f.tasks()).tasks[0];
+  assert.equal(saved.state,'done');
+  for(const request of [{tool:true,name:'activity_record',args:{id}},{draft:JSON.stringify({activity_record:{id}})}]){
+    await f.restart();
+    f.replies.push(request);
+    const response=await f.call('interject',{text:'当时查到了什么？'});
+    assert.ok(response.reply.includes(answer),response.reply);
+    assert.deepEqual(response.taskReceipts,[]);
+    assert.deepEqual((await f.tasks()).tasks,[saved]);
+  }
+  assert.equal(f.reviews.length,1);
+});
+test('reflection and returning chat use the saved user timestamp across restart',async t=>{
+  const f=await withTools(t);
+  f.replies.push({draft:'好。'});
+  await f.call('interject',{text:'我估计要忙两个多小时。'});
+  assert.equal(f.contexts.at(-1).runtimeObservations.sinceLastUserMessage,undefined);
+  const db=new DatabaseSync(join(f.dir,'dialogue.sqlite3'));
+  try {
+    db.exec("UPDATE companion SET body=json_set(body,'$.lastChat',unixepoch()-6060) WHERE session='desktop'");
+  } finally {db.close()}
+  await f.restart();
+  await f.pulse({idleSeconds:300});
+  f.replies.push({action:'silent',reason:'rest'});
+  await f.call('think');
+  const reflection=f.contexts.at(-1);
+  const gap=reflection.runtimeObservations.sinceLastUserMessage;
+  assert.equal(reflection.backgroundPolicy.minutesSinceChat,101);
+  assert.equal(gap.display,'1小时41分钟');
+  assert.ok(f.requests.at(-1).at(-1).content.includes(gap.display));
+  await f.restart();
+  f.replies.push({draft:'欢迎回来。'});
+  await f.call('interject',{text:'刚才过了多久？'});
+  const after=f.contexts.at(-1).runtimeObservations.sinceLastUserMessage;
+  assert.ok(after.seconds>=gap.seconds);
+  assert.equal(after.display,gap.display);
+});
+test('conditional elapsed report survives silence and a new chat, completes once on window acknowledgement', {timeout:60000}, async t=>{
+  const f=await withTools(t);
+  await f.call('autonomy',{seconds:600,quietFrom:'00:00',quietUntil:'00:00',dailyBudget:4,sharing:true});
+  const quote='我估计要忙两个多小时。下次你想和我说话时，顺便告诉我从现在过了多久。';
+  const args={op:'create',quote,steps:[{kind:'elapsed_on_say'}]};
+  f.replies.push({tool:true,args:{op:'self',goal:'报时',steps:[{kind:'wait',durationSeconds:7800},{kind:'tell',value:'稍后'}]}},
+    {tool:true,args});
+  const response=await f.call('interject',{text:quote});
+  assert.equal(response.taskReceipts.length,1);
+  const id=response.taskReceipts[0].id;
+  const sql=statement=>{
+    const db=new DatabaseSync(join(f.dir,'dialogue.sqlite3'));
+    try { db.exec(statement) } finally {db.close()}
+  };
+  const wake=async decision=>{
+    sql("UPDATE autonomy SET body=json_set(body,'$.lastAttempt',0,'$.revisit',1);UPDATE companion SET body=json_set(body,'$.lastChat',unixepoch()-300,'$.lastSent',0)");
+    const event=Promise.withResolvers();
+    f.replies.push(decision);
+    await f.restart(event.resolve);
+    assert.equal((await f.pulse({startup:true,idle:true})).action,undefined);
+    return (await event.promise).result;
+  };
+  sql("UPDATE commitments SET body=json_set(body,'$.since',unixepoch()-6060)");
+  assert.equal((await wake({action:'silent'})).action,'silent');
+  assert.equal((await f.tasks()).tasks[0].state,'ready');
+  assert.equal(await f.raw({op:'inbox'}),null);
+  f.replies.push({draft:'好。'});
+  await f.call('interject',{text:'我还在忙。'});
+  const said=await wake({action:'say',text:'我想到一个新点子。'});
+  assert.match(said.reply,/1小时41分钟/);
+  assert.match(said.reply,/我想到一个新点子/);
+  assert.equal((await f.tasks()).tasks[0].state,'ready');
+  await f.restart();
+  const pending=await f.raw({op:'inbox'});
+  assert.equal(pending.id,said.deliveryId);
+  await f.raw({op:'inbox',ack:pending.id});
+  const saved=(await f.tasks()).tasks[0];
+  assert.equal(saved.id,id);
+  assert.equal(saved.state,'done');
+  assert.match(saved.result,/1小时41分钟/);
+  const later=await wake({action:'say',text:'纸船漂到哪里了？'});
+  assert.equal(later.reply,'纸船漂到哪里了？');
+  await f.raw({op:'inbox',ack:later.deliveryId});
+  f.replies.push({tool:true,args});
+  const again=await f.call('interject',{text:quote});
+  const second=again.taskReceipts[0].id;
+  const queued=await wake({action:'say',text:'$elapsed'});
+  assert.ok(queued.deliveryId);
+  assert.doesNotMatch(queued.reply,/\$elapsed/);
+  await f.tasks('cancel',second);
+  assert.equal(await f.raw({op:'inbox'}),null);
+  assert.equal((await f.tasks()).tasks.find(t=>t.id===second).state,'cancelled');
+});
+test('conditional elapsed reports require a user source and accept no fixed delays or sibling actions',async t=>{
+  const f=await withTools(t);
+  const quote='你想和我聊天时再告诉我过了多久。';
+  const step={kind:'elapsed_on_say'};
+  for(const args of [{op:'self',goal:quote,steps:[step]},
+    {quote:'不是原话',steps:[step]}, {quote,steps:[{...step,durationSeconds:120}]},
+    {quote,steps:[step,{kind:'tell',value:'强制开口'}]}]){
+    f.replies.push({draft:JSON.stringify({commitment:args})});
+    assert.deepEqual((await f.call('interject',{text:quote})).taskReceipts,[]);
+  }
+  assert.equal((await f.tasks()).tasks.length,0);
 });
 test('missing evidence prompts an autonomous replan and stops for confirmation',async t=>{
   const {call,plan,tasks,pulse,reviews,replies}=await fixture(t);
@@ -301,9 +416,52 @@ test('a private tool choice follows an intention across restarts and never repea
   replies.push({action:'silent'});
   await call('think');
   const link=contexts.at(-1).commitments.linkedActivities[note.saved.id];
+  const agency=contexts.at(-1).agency;
+  assert.deepEqual(agency.intentions.find(i=>i.id===note.saved.id).taskIds,[p.saved]);
+  assert.equal(agency.tasks.find(t=>t.id===p.saved).state,'done');
+  assert.equal(agency.intentions.find(i=>i.id===note.saved.id).status,'active');
   assert.equal(link.activity,p.saved);
   assert.equal(link.state,'done');
   assert.equal((await tasks()).tasks.length,1);
+});
+test('a writing step without a receipt cannot start after recovery or partially register a batch',async t=>{
+  const {dir,call,replies,plan,pulse,tasks,restart}=await withTools(t);
+  const text='先观望，再做笔记';
+  const request=value=>({op:'create',goal:value,quote:text,steps:[{kind:'pose',value,durationSeconds:30}]});
+  replies.push({tool:true,args:request('look'),also:{name:'commitment',args:request('jot-note')}});
+  await call('interject',{text});
+  assert.equal((await tasks()).tasks.length,0);
+  const id=await plan('观望片刻',request('look').steps);
+  const db=new DatabaseSync(join(dir,'dialogue.sqlite3'));
+  try {
+    db.prepare("UPDATE commitments SET body=json_set(body,'$.steps[0].value','jot-note') WHERE id=?").run(id);
+  } finally {db.close()}
+  await restart();
+  assert.equal((await pulse()).action,undefined);
+  assert.equal((await tasks()).tasks[0].state,'blocked');
+});
+test('a delegated writing pose needs a saved entry and a verified match to the request',async t=>{
+  const {call,replies,pulse,tasks,restart,requests}=await withTools(t);
+  const text='写一则雨天的手记';
+  const plan={op:'create',goal:text,quote:text,steps:[{kind:'pose',value:'write-diary',durationSeconds:30}]};
+  replies.push(plan);
+  await call('interject',{text});
+  assert.equal((await tasks()).tasks.length,0);
+  assert.equal((await pulse()).action,undefined);
+  const entry='雨天，水珠像一排玻璃扣子。';
+  replies.push({tool:true,name:'load_specialists',args:{}},
+    {tool:true,name:'self_model_update',args:{diary_text:entry}},{verdict:'grounded'},
+    {tool:true,args:plan},{verdict:'fulfilled'});
+  await call('interject',{text});
+  const check=requests.find(m=>m[1]?.content?.includes('savedText'));
+  assert.match(check[0].content,/json/i);
+  assert.deepEqual(JSON.parse(check[1].content),{goal:text,savedText:entry});
+  await restart();
+  const [task]=(await tasks()).tasks;
+  const state=await call('frontier',{action:'get'});
+  assert.ok(task.diary_receipt);
+  assert.equal(task.diary_receipt,state.selfModel.diary.at(-1).id);
+  assert.equal((await pulse()).action.value,'write-diary');
 });
 test('diary review rejects unverified memories and later supplies only receipts for verified writes',async t=>{
   const {pulse,call,replies,contexts,restart}=await withTools(t);
@@ -393,4 +551,98 @@ test('unsupported pose blocks before dispatch and an unread notice survives unti
   assert.ok(!(await pulse({noticeAck:notice.noticeId})).notice);
   const timeline=await daily({op:'get',companion:true});
   assert.equal(timeline.activityLog[0].state,'blocked');
+});
+
+for (const rollback of [false,true]) test('personal plan and memory share a transaction, rollback='+rollback,async t=>{
+  const f=await withTools(t);
+  await f.raw({op:'memory',action:'persona',text:'fixture'});
+  await f.pulse();
+  const revision=(await f.raw({op:'status'})).revision;
+  if(rollback){
+    const db=new DatabaseSync(join(f.dir,'dialogue.sqlite3'));
+    try{db.exec("CREATE TRIGGER reject_plan BEFORE INSERT ON commitments BEGIN SELECT RAISE(ABORT,'stop'); END")}finally{db.close()}
+  }
+  const text='我只喝花茶。你今天过得怎样？';
+  f.replies.push({tool:true,args:{op:'self',goal:'休息片刻',steps:[{kind:'pose',value:'look',durationSeconds:90}]}},
+    {draft:JSON.stringify({reply:'我准备休息片刻。',memory:{summary:'只喝花茶',quote:'只喝花茶'}})});
+  const pending=f.call('interject',{text});
+  if(rollback)await assert.rejects(pending);
+  else{
+    const response=await pending;
+    assert(response.memory);
+    assert.equal(response.taskReceipts[0].id,(await f.tasks()).tasks[0].id);
+  }
+  const staged=JSON.parse(f.requests[1].at(-1).content);
+  assert.equal(staged.pendingCommit,true);
+  assert.equal(staged.saved,false);
+  await f.restart();
+  assert.equal((await f.tasks()).tasks.length,rollback?0:1);
+  assert.equal((await f.call('history')).turns.length,rollback?0:1);
+  assert.equal((await f.raw({op:'status'})).revision,revision+(rollback?0:1));
+  if(!rollback){
+    assert.equal((await f.pulse({startup:true})).action.value,'look');
+    f.replies.push({draft:'在这里。'});
+    await f.call('interject',{text:'刚才安排了什么？'});
+    assert.deepEqual(f.contexts.at(-1).commitments.lastUserTurnTaskIds,[(await f.tasks()).tasks[0].id]);
+  }
+});
+
+test('plain conversation has no task receipt, an exhausted repair cannot echo a promise',async t=>{
+  const f=await withTools(t);
+  const wish='我想等风停了再走走。';
+  f.replies.push({draft:wish});
+  const answer=await f.call('interject',{text:'在想什么？'});
+  assert.equal(answer.reply,wish);
+  assert.deepEqual(answer.taskReceipts,[]);
+  await f.restart();
+  f.replies.push({draft:'我答应你，下次上线再告诉你。'});
+  const unbound=await f.call('interject',{text:'下次再说吧。'});
+  assert.deepEqual(unbound.taskReceipts,[]);
+  const draft='我这就去整理。';
+  f.replies.push({draft},{draft},{draft});
+  const failed=await f.call('interject',{text:'把资料整理一下。'});
+  assert.notEqual(failed.reply,draft);
+  assert.deepEqual(f.contexts.at(-1).commitments.lastUserTurnTaskIds,[]);
+  assert.deepEqual(failed.taskReceipts,[]);
+  assert.equal((await f.tasks()).tasks.length,0);
+});
+
+test('a mixed activity record request can recover without executing its sibling',async t=>{
+  const f=await withTools(t);
+  const id=await f.plan('看一会儿',[{kind:'pose',value:'look'}],true);
+  await f.pulse({pose:'look'});
+  const record={tool:true,name:'activity_record',args:{id}};
+  f.replies.push({...record,also:{name:'get_time',args:{}}},record);
+  const response=await f.call('interject',{text:'刚才怎么样？'});
+  const results=f.requests.at(-1).filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+  assert.deepEqual(results.map(r=>r.executed),[false,false]);
+  assert.match(response.reply,/确认 look/);
+});
+test('a desktop observation supplies a bounded record without a fabricated learning result',async t=>{
+  const f=await withTools(t);
+  const id=await f.plan('读一读这份资料',[{kind:'pose',value:'browse-read'}],true);
+  await f.pulse({pose:'browse-read'});
+  f.replies.push({tool:true,name:'activity_record',args:{id}},{draft:'我已经全部学会了。'});
+  const response=await f.call('interject',{text:'进度如何？'});
+  assert.match(response.reply,/browse-read/);
+  assert.match(response.reply,/尚无资料读取/);
+  assert.doesNotMatch(response.reply,/全部学会/);
+  assert.deepEqual(f.contexts.at(-1).commitments.tasks[0].verifiedEvidence,['desktopSample']);
+});
+
+test('mixed preference and private activity can be separated without partial effects',async t=>{
+  const f=await withTools(t);
+  await f.raw({op:'memory',action:'persona',text:'fixture'});
+  const args={op:'self',goal:'休息片刻',steps:[{kind:'pose',value:'look',durationSeconds:90}]};
+  const memory={summary:'只喝花茶',quote:'只喝花茶'};
+  f.replies.push({tool:true,args,also:{name:'memory_remember',args:{text:'未确认的内容',quote:memory.quote}}},
+    {tool:true,args},{draft:JSON.stringify({reply:'我准备休息片刻。',memory})});
+  const response=await f.call('interject',{text:'我只喝花茶。你可以自己安排休息。'});
+  assert.ok(response.memory);
+  for(const receipt of f.requests[1].slice(-2))assert.equal(JSON.parse(receipt.content).executed,false);
+  await f.restart();
+  assert.equal((await f.tasks()).tasks.length,1);
+  const recall=query=>f.raw({op:'memory',action:'recall',query});
+  assert.equal((await recall('花茶')).memories.length,1);
+  assert.equal((await recall('未确认的内容')).memories.length,0);
 });

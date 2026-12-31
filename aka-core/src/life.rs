@@ -7,24 +7,19 @@ const RETAIN_RECEIPTS: i64 = 256;
 const SHARE_TTL: i64 = 2 * 3600;
 const CHAT_TTL: i64 = 10 * 60;
 
-pub fn init_spans(db:&Connection)->rusqlite::Result<()>{
-    db.execute_batch("CREATE TABLE IF NOT EXISTS life_span(
-            seq INTEGER PRIMARY KEY, session TEXT NOT NULL, kind TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL, samples INTEGER NOT NULL);
-         CREATE INDEX IF NOT EXISTS span_session ON life_span(session,seq);
-         CREATE TABLE IF NOT EXISTS life_choices(seq INTEGER PRIMARY KEY,session TEXT NOT NULL,started INTEGER NOT NULL,finished INTEGER,outcome TEXT);
-         CREATE INDEX IF NOT EXISTS choice_session ON life_choices(session,seq);")
-}
-
-pub fn init(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS life_clock(id INTEGER PRIMARY KEY CHECK(id=1), seen INTEGER NOT NULL);
-         CREATE TABLE IF NOT EXISTS life_reflection(session TEXT PRIMARY KEY, started INTEGER NOT NULL, finished INTEGER, outcome TEXT) WITHOUT ROWID;
-         CREATE TABLE IF NOT EXISTS life_share(
-           seq INTEGER PRIMARY KEY, session TEXT NOT NULL, id TEXT NOT NULL UNIQUE,
-           dedup TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, body TEXT NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS life_share_session ON life_share(session, seq);",
-    )
+pub fn chat_gap(last_chat: i64, now: i64) -> Option<Value> {
+    if last_chat <= 0 || last_chat > now {
+        return None;
+    }
+    let seconds = now - last_chat;
+    let minutes = seconds / 60;
+    let display = match minutes {
+        0 => format!("{seconds}秒"),
+        1..60 => format!("{minutes}分钟"),
+        _ if minutes % 60 == 0 => format!("{}小时", minutes / 60),
+        _ => format!("{}小时{}分钟", minutes / 60, minutes % 60),
+    };
+    Some(json!({"seconds":seconds,"display":display}))
 }
 
 fn db<T>(r: rusqlite::Result<T>) -> Result<T, &'static str> {
@@ -38,12 +33,6 @@ pub struct BootObservation {
 
 impl BootObservation {
     pub fn open(d: &Dialogues, at: i64) -> Result<Self, &'static str> {
-        if !db(d.0.table_exists(None, "life_clock"))? {
-            return Ok(Self {
-                started: at,
-                previous: None,
-            });
-        }
         let previous = db(d
             .0
             .query_row("SELECT seen FROM life_clock WHERE id=1", [], |r| r.get(0))
@@ -84,13 +73,6 @@ impl BootObservation {
         db(tx.commit())
     }
     pub fn facts(&self, d: &Dialogues, session: &str) -> Reply {
-        if !db(d.0.table_exists(None, "life_clock"))? {
-            return Ok(
-                json!({"sessionOpenedAtUnix":self.started,"previousObservationAtUnix":null,
-                "unobservedSecondsBeforeOpen":null,"recentSamplesNewestFirst":d.spans(session)?,
-                "recentDecisionsNewestFirst":d.choices(session)?,"lastBackgroundAttempt":null,"lastShareQueuedAtUnix":null}),
-            );
-        }
         let reflection = db(d.0.query_row(
             "SELECT started,finished,outcome FROM life_reflection WHERE session=?1",
             [session], |r| Ok(json!({"startedAtUnix":r.get::<_,i64>(0)?,
@@ -121,9 +103,6 @@ impl BootObservation {
 }
 
 pub fn observe(conn: &Connection, at: i64) -> Result<(), &'static str> {
-    if !db(conn.table_exists(None, "life_clock"))? {
-        db(init(conn))?;
-    }
     db(conn.execute(
             "INSERT INTO life_clock VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET seen=max(seen,excluded.seen)",
             [at],
@@ -186,6 +165,126 @@ impl Dialogues {
         Ok(())
     }
 
+    pub fn interval_receipts(&self, session: &str, since: i64, now: i64, recent: &Value) -> Reply {
+        let mut q = db(self.0.prepare("SELECT kind,sum(samples) FROM life_span
+            WHERE session=?1 AND first>=?2 AND last<=?3 GROUP BY kind ORDER BY kind"))?;
+        let rows = db(q.query_map(params![session,since,now], |r| {
+            Ok((r.get::<_,String>(0)?, json!(r.get::<_,i64>(1)?)))
+        }))?;
+        let poses: serde_json::Map<String,Value> = db(rows.collect())?;
+        let mut observed = Vec::new();
+        let mut absent = Vec::new();
+        for (kind, label) in [("stand","站立"), ("sleep","睡觉"), ("browse-read","翻书"),
+            ("ponder","沉思姿态"), ("look","观望"), ("jot-note","记笔记"), ("sip-tea","喝茶"),
+            ("write-diary","写日记"), ("browse-forum","逛社区"), ("watch-video","看视频"),
+            ("music-sway","随乐摆动"), ("scroll-phone","看手机"), ("unknown","其他姿态")] {
+            if let Some(count) = poses.get(kind) {
+                observed.push(format!("{label} {count} 次采样"));
+            } else if kind != "unknown" {
+                absent.push(label);
+            }
+        }
+        let deliveries: Vec<_> = recent.as_array().into_iter().flatten()
+            .filter(|e| e["atUnix"].as_i64().is_some_and(|t| t>=since) && e["queuedForDisplay"].is_string())
+            .map(|e| json!({"提交时间":e["localTime"],"窗口确认显示":false,"未确认原因":null}))
+            .collect();
+        let mut records = Vec::new();
+        if !observed.is_empty() {
+            records.push(format!("上次交谈后留存的完整采样段中，实际观察到{}。",observed.join("、")));
+            if !absent.is_empty() {
+                records.push(format!("没有观察到{}。",absent.join("、")));
+            }
+        }
+        if !deliveries.is_empty() {
+            records.push(format!("我已经主动发出了 {} 条消息。它们在等待窗口确认显示时没有收到回执，原因未知，对方是否看到也未知。",deliveries.len()));
+        }
+        Ok(json!({"实际记录":records,"发言回执":deliveries}))
+    }
+
+    pub fn personal_continuity(&self, now: crate::notes::LocalTime, ctx:&mut crate::mind::Context)->Reply {
+        let mut records=self.experiences("desktop",now.timestamp(),&ctx.visibility)?;
+        if let Some(rows) = records.as_array_mut() { rows.reverse(); }
+        for record in records.as_array_mut().into_iter().flatten(){
+            if let Some(time) = record["atUnix"].as_i64().and_then(|t| chrono::DateTime::from_timestamp(t,0)) {
+                record["localTime"] = json!(time.with_timezone(now.offset()).to_rfc3339());
+            }
+            if let Some(obj)=record.as_object_mut(){
+                if let Some(Value::Array(ids))=obj.remove("references"){
+                    for id in ids.into_iter().filter_map(|id|id.as_str().map(str::to_owned)){
+                        if !ctx.saved_ids.contains(&id){ctx.saved_ids.push(id)}
+                    }
+                }
+                obj.remove("sources");
+                if let Some(text) = obj.remove("wantedToSay") {
+                    obj.insert("queuedForDisplay".into(), text);
+                }
+            }
+        }
+        Ok(records)
+    }
+
+    pub fn experience(&self, session:&str, at:i64, value:Value) -> Result<(), &'static str> {
+        let tx=db(self.0.unchecked_transaction())?;
+        episode(&tx, session, at, None, value)?;
+        db(tx.commit())
+    }
+
+    pub fn rest_timeline(&self, session: &str, now: crate::notes::LocalTime) -> Reply {
+        let mut stmt = db(self.0.prepare(
+            "SELECT occurred,json_extract(body,'$.rest') FROM life_episode
+             WHERE session=?1 AND occurred BETWEEN ?2 AND ?3 AND json_type(body,'$.rest')='object'
+             ORDER BY seq DESC LIMIT 6"
+        ))?;
+        let local = |ts| chrono::DateTime::from_timestamp(ts,0)
+            .map(|t| t.with_timezone(now.offset()).to_rfc3339());
+        let rows = db(stmt.query_map(params![session,now.timestamp()-7*86400,now.timestamp()],|r|
+            Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))))?;
+        let mut timeline=Vec::new();
+        for row in rows {
+            let (at,raw)=db(row)?;
+            let mut event: Value=serde_json::from_str(&raw).map_err(|_|"invalid_episode")?;
+            event["at"]=json!(local(at));
+            for field in ["plannedStart","plannedEnd"] {
+                if let Some(t)=event[field].as_i64(){event[field]=json!(local(t))}
+            }
+            timeline.push(event);
+        }
+        timeline.reverse();
+        Ok(json!(timeline))
+    }
+
+    // Rebuild a private view from receipts, subject to the same removals as conversation.
+    pub fn experiences(&self, session:&str, at:i64, v:&crate::journal::Visibility) -> Reply {
+        let mut stmt=db(self.0.prepare("SELECT occurred,body FROM life_episode WHERE session=?1 AND occurred BETWEEN ?2 AND ?3 AND json_type(body,'$.operation') IS NULL ORDER BY seq DESC LIMIT 96"))?;
+        let rows=db(stmt.query_map(params![session,at-7*86400,at],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))))?;
+        let mut result=vec![];
+        for row in rows {
+            let (time,raw)=db(row)?;
+            let mut item:Value=serde_json::from_str(&raw).map_err(|_|"invalid_episode")?;
+            if item["rest"].is_object() {
+                if item["toolReceipts"].is_null() { continue; }
+                item.as_object_mut().unwrap().remove("rest");
+            }
+            if !visible_episode(&item, v) { continue; }
+            if item["display"]=="pending" && time+CHAT_TTL<=at {item["display"]=json!("expired_unconfirmed")}
+            item["atUnix"]=json!(time);
+            if item["display"]=="shown" {continue}
+            if item["display"]=="superseded" {continue}
+            if let Some(prev)=result.last() {
+                let prev:&Value=prev;
+                if item["quiet"].is_string() && item["quiet"]==prev["quiet"] && item["privateThought"].is_null() {continue}
+            }
+            result.push(item);
+            if result.len()==8 {break}
+        }
+        Ok(json!(result))
+    }
+
+    pub fn unconfirmed(&self,id:&str,why:&str)->Result<(), &'static str>{
+        db(self.0.execute("UPDATE life_episode SET body=json_set(body,'$.display',?2) WHERE link=?1 AND json_extract(body,'$.display')='pending'",params![id,why]))?;
+        Ok(())
+    }
+
     pub fn latest_share(&self, session: &str, now: i64) -> Result<Option<Value>, &'static str> {
         let item = db(self
             .0
@@ -234,6 +333,12 @@ impl Dialogues {
         if added == 0 {
             return Ok(None);
         }
+        if manual.is_none() && receipt["evidence"].is_null() {
+            episode(&tx,session,now,Some(id),json!({
+                "wantedToSay": receipt["reply"].as_str().unwrap_or_default().chars().take(220).collect::<String>(),
+                "display":"pending","references":receipt["references"],"sources":receipt["sources"]
+            }))?;
+        }
         let revision = match manual {
             Some(h) => crate::dialogue::save(&tx, session, h, false)?,
             None => 0,
@@ -260,7 +365,12 @@ impl Dialogues {
             .as_str()
             .ok_or("invalid_share_receipt")?
             .to_owned();
-        let tx = db(self.0.transaction())?;
+        let tx = db(self.0.unchecked_transaction())?;
+        if let Some(mut plan) = crate::commitments::pending_report(self, pending)? {
+            plan.result = pending["elapsedReport"]["text"].as_str().ok_or("invalid_share_receipt")?.into();
+            plan.advance(time.timestamp(), "窗口已显示报时");
+            plan.save(&tx)?;
+        }
         let changed = db(tx.execute(
             "UPDATE life_share SET body=json_set(body,'$.pending',0,'$.deliveredAt',?2)
             WHERE id=?1 AND json_extract(body,'$.pending')=1",
@@ -269,6 +379,7 @@ impl Dialogues {
         if changed == 0 {
             return Err("unknown_delivery");
         }
+        db(tx.execute("UPDATE life_episode SET body=json_set(body,'$.display','shown') WHERE link=?1",[id]))?;
         h.messages.push(crate::transcript::Message {
             id: format!("share:{id}"),
             role: "assistant",
@@ -276,7 +387,7 @@ impl Dialogues {
             text: reply.clone(),
             images: 0,
         });
-        h.append(Turn {
+        h.append(Turn { replied_at: Some(now.into()),
             delivery_id: None, task_ids: None,
             references: serde_json::from_value(pending["references"].clone())
                 .map_err(|_| "invalid_share_receipt")?,
@@ -412,6 +523,20 @@ pub fn text_key(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_gap_uses_elapsed_time_without_rounding_up_or_guessing() {
+        let start = 1_800_000_000;
+        for (seconds, label) in [(59,"59秒"),(60,"1分钟"),(3599,"59分钟"),
+            (3600,"1小时"),(6072,"1小时41分钟"),(7199,"1小时59分钟"),
+            (7200,"2小时"),(90060,"25小时1分钟")] {
+            let gap = chat_gap(start, start + seconds).unwrap();
+            assert_eq!(gap["display"], label);
+            assert_eq!(gap["seconds"], seconds);
+        }
+        assert!(chat_gap(0,start).is_none());
+        assert!(chat_gap(start,start-1).is_none());
+    }
     #[test]
     fn external_project_notes_do_not_become_verified_personal_sources() {
         let data=json!({"frontier":{"projects":[
@@ -421,6 +546,23 @@ mod tests {
         let sources=candidates(&data,&[],&crate::journal::Visibility::default());
         assert_eq!(sources.len(),1);
         assert_eq!(sources[0]["id"],"p2");
+    }
+    #[test]
+    fn interval_counts_only_retained_samples_and_visible_unconfirmed_deliveries() {
+        let dir=tempfile::tempdir().unwrap();
+        let d=Dialogues::open(&dir.path().join("interval.sqlite3")).unwrap();
+        d.sample_pose("desktop","look",90,false).unwrap();
+        d.sample_pose("desktop","stand",100,false).unwrap();
+        d.sample_pose("desktop","stand",106,true).unwrap();
+        d.sample_pose("other","sleep",107,false).unwrap();
+        let recent=json!([
+            {"atUnix":90,"queuedForDisplay":"old"},
+            {"atUnix":101,"privateThought":"private"},
+            {"atUnix":105,"queuedForDisplay":"pending","localTime":"t"}
+        ]);
+        let facts=d.interval_receipts("desktop",100,110,&recent).unwrap();
+        assert!(facts["实际记录"][0].as_str().unwrap().ends_with("实际观察到站立 2 次采样。"));
+        assert_eq!(facts["发言回执"],json!([{"提交时间":"t","窗口确认显示":false,"未确认原因":null}]));
     }
     #[test]
     fn fresh_profile_reports_observed_poses_before_first_chat(){
@@ -474,4 +616,20 @@ mod tests {
             earlier.facts(&resumed, "desktop").unwrap()["unobservedSecondsBeforeOpen"].is_null()
         );
     }
+}
+
+// Keep a bounded record of choices. Message and activity evidence remain in their original stores.
+pub(crate) fn visible_episode(item: &Value, v: &crate::journal::Visibility) -> bool {
+    v.line(&item.to_string())
+        && item["references"].as_array().into_iter().flatten().all(|s| v.active.contains(s.as_str().unwrap_or_default()))
+        && item["sources"].as_array().into_iter().flatten().all(|s| !v.hidden_messages.contains(s.as_str().unwrap_or_default()))
+}
+
+pub(crate) fn episode(tx:&Connection,session:&str,at:i64,link:Option<&str>,value:Value)->Result<(),&'static str>{
+    db(tx.execute("INSERT INTO life_episode(session,occurred,link,body) VALUES(?1,?2,?3,?4)",params![session,at,link,value.to_string()]))?;
+    db(tx.execute("DELETE FROM life_episode WHERE session=?1 AND (occurred<?2 OR
+        ((json_type(body,'$.operation') IS NOT NULL)=?3 AND seq <= (SELECT seq FROM life_episode
+        WHERE session=?1 AND (json_type(body,'$.operation') IS NOT NULL)=?3 ORDER BY seq DESC LIMIT 1 OFFSET 96)))",
+        params![session,at-7*86400,value["operation"].is_object()]))?;
+    Ok(())
 }

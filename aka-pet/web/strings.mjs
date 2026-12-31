@@ -43,9 +43,24 @@ const labels = {
   ru: ['Чат', 'Настройки', 'Закрыть', 'Отправить', 'Стикеры', 'Прикрепить изображение', 'Голосовой ввод', 'Поговорите с Дафэйюй или вставьте изображение…', 'Откройте настройки (шестерёнка), чтобы указать модель.', 'Нет ответа. Проверьте настройки модели.', 'Ожидание ответа…'],
 };
 
+const notices = {
+  "zh": ["提醒记录暂时无法读写。请检查档案目录和备份，原文件已保留。","本轮持续任务回执","本轮没有新增或修改持续任务","已发送动作请求","动作请求发送失败。"],
+  "zh-Hant": ["提醒記錄暫時無法讀寫。請檢查檔案目錄和備份，原檔案已保留。","本輪持續任務回執","本輪沒有新增或修改持續任務","已傳送動作請求","動作請求傳送失敗。"],
+  "en": ["Reminders unavailable. Check the profile folder and backups. The original file was kept.","Task receipts for this turn","No tasks added or changed this turn","Action request sent","Could not send the action request."],
+  "ja": ["リマインダーを読み書きできません。元のファイルは保持されています。プロファイルとバックアップを確認してください。","今回のタスクの記録","今回はタスクの追加・変更なし","動作リクエストを送信しました","動作リクエストを送信できませんでした。"],
+  "ko": ["알림을 읽거나 쓸 수 없습니다. 원본은 보존되었습니다. 프로필 폴더와 백업을 확인하세요.","이번 대화의 작업 기록","추가하거나 변경한 작업 없음","동작 요청을 보냈습니다","동작 요청을 보낼 수 없습니다."],
+  "fr": ["Rappels indisponibles. Le fichier original est conservé. Vérifiez le dossier du profil et les sauvegardes.","Tâches de cet échange","Aucune tâche ajoutée ou modifiée","Demande envoyée","Envoi de la demande impossible."],
+  "de": ["Erinnerungen nicht verfügbar. Die Originaldatei blieb erhalten. Profilordner und Sicherungen prüfen.","Auftragsbelege dieser Runde","Keine Aufträge hinzugefügt oder geändert","Aktion angefordert","Anfrage fehlgeschlagen."],
+  "es-419": ["Recordatorios no disponibles. Se conservó el archivo original. Revisa la carpeta del perfil y las copias de seguridad.","Comprobantes de tareas de este turno","Sin tareas nuevas ni modificadas","Solicitud de acción enviada","No se pudo enviar la solicitud."],
+  "pt-BR": ["Lembretes indisponíveis. O arquivo original foi mantido. Verifique a pasta do perfil e os backups.","Registros de tarefas desta rodada","Nenhuma tarefa adicionada ou alterada","Solicitação de ação enviada","Falha ao enviar a solicitação."],
+  "it": ["Promemoria non disponibili. Il file originale è conservato. Verifica la cartella del profilo e i backup.","Ricevute delle attività di questo turno","Nessuna attività aggiunta o modificata","Richiesta inviata","Invio della richiesta non riuscito."],
+  "ru": ["Напоминания недоступны. Исходный файл сохранён. Проверьте папку профиля и резервные копии.","Подтверждения задач за этот ход","Нет новых или изменённых задач","Запрос действия отправлен","Не удалось отправить запрос."],
+};
+
 export function strings(lang) {
   const key = resolveLocale(lang);
   const [chat, settings, close, submit, emoji, attach, mic, placeholder, offline, error, waiting] =
     labels[key] ?? labels.en;
-  return { chat, settings, dismiss: close, fold: close, submit, emoji, attach, mic, placeholder, offline, error, waiting };
+  const [alarmUnavailable, taskReceipts, noTaskReceipts, actionSent, actionFailed] = notices[key] ?? notices.en;
+  return { alarmUnavailable, taskReceipts, noTaskReceipts, actionSent, actionFailed, chat, settings, dismiss: close, fold: close, submit, emoji, attach, mic, placeholder, offline, error, waiting };
 }

@@ -1,4 +1,13 @@
 // Dimensionless pose and named reactions. Renderers map these channels to their own bones.
+import { poses } from './continuity.mjs';
+
+function implicitMood(name) {
+  if (poses.has(name)) return 'calm';
+  if (name === 'soft-sigh' || name === 'worried-soft') return 'sad';
+  if (name === 'gentle-cheer' || name === 'dance') return 'joy';
+  if (name === 'gentle-wave') return 'wave';
+}
+
 export const reactions = Object.freeze({
   ear: 'curious', head: 'blush', body: 'hop', paw: 'wave', tail: 'twirl',
 });
@@ -23,9 +32,18 @@ export function presentation(text, previousMood = 'calm') {
       rest = rest.slice(marker[0].length);
       continue;
     }
+    const bare = /^\[([a-z][a-z-]*)\]\s*/.exec(rest);
+    const implicit = bare && implicitMood(bare[1]);
+    if (implicit) {
+      mood = implicit;
+      rest = rest.slice(bare[0].length);
+      continue;
+    }
     const actCue = /^(?:\[act:([^\]]{1,32})\]|【([^】]{1,24})】)\s*/i.exec(rest);
     if (actCue) {
-      act = (actCue[1] ?? actCue[2] ?? '').trim();
+      const key = (actCue[1] ?? actCue[2]).trim();
+      if (actCue[2] && Object.hasOwn(moods, key)) mood = moods[key];
+      else act = key;
       rest = rest.slice(actCue[0].length);
       continue;
     }

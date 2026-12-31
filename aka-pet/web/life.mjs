@@ -14,11 +14,20 @@ export function chooseAct(pool,last,suggestion,random=Math.random) {
   const choices=options.length?options:pool;
   return choices[Math.floor(random()*choices.length)];
 }
-export async function presentAlarm(profile,ready,request,show) {
+export async function presentAlarm(profile,ready,request,show,storage) {
   if(!ready(profile))return;
   const first=(await request(profile,null))?.due?.[0];
   if(!first?.id || !ready(profile))return;
-  if(show(first.label))await request(profile,first.id);
+  // Persist only the display receipt. A failed Core write may leave this alarm due.
+  const key='aka.alarm.v1.'+profile;
+  const token=JSON.stringify([first.id,first.createdAt,first.fireAtUnix]);
+  const receipts=JSON.parse(storage?.getItem(key) || '[]');
+  if(!Array.isArray(receipts))throw Error('invalid_delivery_cache');
+  if(!receipts.includes(token)){
+    if(!await show(first.label))return;
+    storage?.setItem(key,JSON.stringify([token,...receipts.slice(0,63)]));
+  }
+  await request(profile,first.id);
 }
 export function lifeRows(st,labels) {
   const facts=st.lifeToday??{};

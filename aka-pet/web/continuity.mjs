@@ -58,5 +58,5 @@ export function idleActPool(affect) {
   if (valence > 0.28) {
     return ['bright-expect', 'shy-fan', 'hands-to-cheeks', 'sip-tea', 'gentle-cheer'];
   }
-  return ['sip-tea', 'browse-read', 'music-sway', 'jot-note', 'fan', 'look'];
+  return ['sip-tea', 'ponder', 'music-sway', 'fan', 'look'];
 }

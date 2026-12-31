@@ -2,6 +2,21 @@ import { presentation } from './motion.mjs';
 
 export const DEFAULT_MAX_CHARS = 48;
 
+// Only explicit short lines form a burst. Wrapped pages and formatted blocks keep their layout.
+export function chatLines(text, literal = false) {
+  if (literal || !text.includes('\n')) return [text];
+  const lines = text.split(/\r?\n/);
+  if (lines.length > 3 || lines.some(line =>
+    !line.trim() || line.length > 48 || [...line].length > 24 ||
+    /^(?:\s|[-*+>]\s|#{1,6}\s|\d+[.)、]|\|)|[\t`]/.test(line))) return [text];
+  return lines;
+}
+
+export function lineIntervalMs(text, readingSpeed = 100) {
+  const interval = 420 + [...text].length * 32;
+  return Math.round(Math.min(900, Math.max(450, interval * readingSpeed / 100)));
+}
+
 const SENTENCE_END = /[。！？!?…；;]/;
 const CLAUSE_END = /[，、,：:]/;
 const TRAILING_CLOSER = /^[”’"'」』》）】\])]+/;
@@ -151,7 +166,7 @@ export function sanitizeSpeech(rawText) {
  */
 export function speechBeats(rawText, { maxChars = DEFAULT_MAX_CHARS, initialMood = 'calm', literal = false, trackCues = false } = {}) {
   if (typeof rawText !== 'string') return [];
-  if (literal) return splitParagraph(rawText, maxChars).map(text => ({text, mood:initialMood, literal:true}));
+  if (literal) return rawText ? [{text:rawText, mood:initialMood, literal:true}] : [];
   const normalized = sanitizeSpeech(rawText).replace(/\r\n?/g, '\n').trim();
   if (!normalized) return [];
 
@@ -175,6 +190,23 @@ export function speechBeats(rawText, { maxChars = DEFAULT_MAX_CHARS, initialMood
     });
   }
 
+  return beats;
+}
+
+export function speechSequence(rawText, options = {}) {
+  // Unsolicited speech can arrive without a preceding replyParts call.
+  if (!options.literal && typeof rawText === 'string' && rawText.includes('\n')) {
+    const parts = replyParts(rawText);
+    if (parts.literal) return speechBeats(parts.text, { ...options, literal: true });
+  }
+  const beats = speechBeats(rawText, options);
+  if (options.literal || beats.length < 2 || beats.length > 3) return beats;
+  const lines = chatLines(speechText(rawText));
+  if (lines.length === beats.length && beats.every((b, i) => b.text === lines[i])) {
+    for (const beat of beats.slice(0, -1)) {
+      beat.intervalMs = lineIntervalMs(beat.text, options.readingSpeed);
+    }
+  }
   return beats;
 }
 
@@ -205,8 +237,10 @@ export function replyParts(raw, request = '') {
     }
   }
   const tokens = source.match(/\[[^\]\n]{1,64}\]|【[^】\n]{1,64}】/g) || [];
-  const quoted = tokens.some(token => request.includes(token));
-  const code = source.includes("```") || /^~~~/m.test(source);
+  const quoted = tokens.some(token => request.includes(token)) ||
+    (source.includes('\n') && request.replace(/\r\n/g, '\n').includes(source.replace(/\r\n/g, '\n')));
+  const code = source.includes("```") || /^~~~/m.test(source) ||
+    (source.includes('\n') && /^(?: {4}|\t|(?:const|let|var|def|fn|function|import|return)\s|[\w.]+\(.*\);?$)/m.test(source));
   let structured = false;
   if (/^[\[{]/.test(source)) {
     try { JSON.parse(source); structured = true; } catch {}

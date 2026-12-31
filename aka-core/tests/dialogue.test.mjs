@@ -1076,3 +1076,63 @@ test('profile glossary survives restart, preserves imported rows and rejects dup
   assert.deepEqual(results(3)[0].matches,[{line:added.line,text:'新词|新的解释（示例帖）'}]);
   assert.doesNotMatch(text,/伪造|重复写入/);
 });
+
+test('desktop specialist schemas load on demand without granting external permissions', async t => {
+  const {open, requests} = await fixture(t,(res,body,n)=>{
+    if(n>1) return answer(res,'ok');
+    res.setHeader('content-type','application/json');
+    res.end(JSON.stringify({choices:[{finish_reason:'tool_calls',message:{role:'assistant',content:null,
+      tool_calls:[{id:'load',type:'function',function:{name:'load_specialists',arguments:'{}'}}]}}]}));
+  });
+  const old=process.env.AKA_AGENT_TOOLS;
+  let client;
+  try { process.env.AKA_AGENT_TOOLS='1';client=open(); }
+  finally { if(old===undefined)delete process.env.AKA_AGENT_TOOLS;else process.env.AKA_AGENT_TOOLS=old; }
+  const result=await client.call(chat('Review a project','desktop'));
+  assert.equal(result.reply,'ok');
+  const names=requests.map(r=>r.body.tools.map(s=>s.function.name));
+  assert.ok(names[0].includes('load_specialists')&&!names[0].includes('project_update'));
+  assert.ok(names[1].includes('project_update')&&!names[1].includes('load_specialists'));
+  assert.ok(names.every(list=>!list.includes('run_terminal_command')));
+});
+
+test('weak overlaps stay out of long requests while explicit recall remains available',async t=>{
+  const {open,requests}=await fixture(t,res=>answer(res,'ok'));
+  const c=open();
+  await memory(c,'remember',{text:'绘画班的代号是紫藤'});
+  await c.call(chat('按分数从高到低排列这三个小组，只写代号。'));
+  assert.ok(!requests[0].body.messages[0].content.includes('紫藤'));
+  assert.ok((await memory(c,'recall',{query:'代号'})).memories.some(m=>m.summary.includes('紫藤')));
+  await c.call(chat('绘画班的代号是什么？'));
+  assert.ok(requests[1].body.messages[0].content.includes('紫藤'));
+});
+
+test('a rejected format permits one text-only correction under the original constraint',async t=>{
+  const {open,requests}=await fixture(t,(res,body,n)=>{
+    if(n===2)return answer(res,'收到');
+    res.setHeader('content-type','application/json');
+    const args={text:'收到。谢谢。',format:'sentence',maxChars:4};
+    res.end(JSON.stringify({choices:[{finish_reason:'tool_calls',message:{role:'assistant',content:null,
+      tool_calls:[{id:'verify',type:'function',function:{name:'checked_reply',arguments:JSON.stringify(args)}}]}}]}));
+  });
+  const old=process.env.AKA_AGENT_TOOLS;
+  let client;
+  try { process.env.AKA_AGENT_TOOLS='1';client=open(); }
+  finally { if(old===undefined)delete process.env.AKA_AGENT_TOOLS;else process.env.AKA_AGENT_TOOLS=old; }
+  assert.equal((await client.call(chat('用一句话确认，四字以内','desktop'))).reply,'收到');
+  assert.deepEqual(requests[1].body.tools.map(t=>t.function.name),['checked_reply']);
+  assert.equal(JSON.parse(requests[1].body.messages.at(-1).content).error,'character_limit_exceeded');
+});
+
+test('desktop tools see telemetry as ephemeral context, not part of the request',async t=>{
+  const {open,requests}=await fixture(t,res=>answer(res,'ok'));
+  const old=process.env.AKA_AGENT_TOOLS;
+  let client;
+  try { process.env.AKA_AGENT_TOOLS='1';client=open(); }
+  finally { if(old===undefined)delete process.env.AKA_AGENT_TOOLS;else process.env.AKA_AGENT_TOOLS=old; }
+  await client.call({op:'interject',session:'desktop',text:'[空间与体感感知: 2D位置: 任务栏]\n早安'});
+  assert.equal(requests[0].body.messages.at(-1).content,'早安');
+  assert.match(savedContext(requests[0]).desktopTelemetry,/任务栏/);
+  await client.call(chat('继续','desktop'));
+  assert.ok(!JSON.stringify(requests[1].body.messages).includes('任务栏'));
+});

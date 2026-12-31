@@ -80,16 +80,13 @@ impl Store {
                 r.get::<_, i64>(0)
             }))? == 0
         {
-            db(tx.execute_batch(
-                "CREATE TABLE state(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
-                INSERT INTO state VALUES(1,0);
-                CREATE TABLE documents(key TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID;",
-            ))?;
+            db(crate::storage::schema::init_memory_core(&tx))?;
             db(tx.pragma_update(None, "application_id", APP_ID))?;
             db(tx.pragma_update(None, "user_version", SCHEMA))?;
         } else if (app, schema) != (APP_ID, SCHEMA) {
             return Err("unsupported_database");
         }
+        db(crate::storage::schema::init_memory_auxiliary(&tx))?;
         revision(&tx)?;
         db(tx.commit())?;
         Ok(Self(conn))

@@ -3,6 +3,10 @@ use crate::companion::State as Companion;
 mod background;
 mod trace;
 mod turn;
+mod turn_commit;
+mod turn_context;
+mod turn_reflection;
+mod turn_tools;
 
 use trace::*;
 use crate::{
@@ -81,6 +85,7 @@ enum Command {
     Autonomy(crate::autonomy::Settings),
     Inbox {
         ack: Option<String>,
+        discard: Option<String>,
     },
     Alarms {
         ack: Option<String>,
@@ -160,6 +165,7 @@ struct Job {
 }
 
 struct Idle {
+    question: Option<Instant>,
     session: String,
     delay: Duration,
     next: Instant,
@@ -168,6 +174,7 @@ struct Idle {
 
 impl Idle {
     fn reset(&mut self, automatic: bool) {
+        self.question=None;
         self.multiplier = if automatic {
             (self.multiplier * 2).min(8)
         } else {
@@ -218,9 +225,19 @@ impl Runtime {
             next: Instant::now() + if policy.revisit>0 {
                 Duration::from_secs((policy.revisit-chrono::Utc::now().timestamp()).clamp(5,86400) as u64)
             } else {delay},
+            question: None,
             multiplier: 1,
         })
     }
+    fn schedule_question(&mut self) -> Result<(), &'static str> {
+        let Some(idle)=self.idle.as_mut() else{return Ok(())};
+        let now=self.store.local_time(chrono::Utc::now())?;
+        idle.question=Companion::load(&self.dialogues,&idle.session,now)?.next_question().map(|due|{
+            Instant::now()+Duration::from_secs((due-now.timestamp()).max(1) as u64)
+        });
+        Ok(())
+    }
+
     pub fn open(dir: &Path, output: Output) -> Result<Self, &'static str> {
         let model = Model::from_env().map(Arc::new);
         if output.terminal {
@@ -332,7 +349,7 @@ impl Runtime {
                 st.affect.decay_to(now);
                 Ok(json!({
                     "revision": rev,
-                    "activity":crate::companion::activity(&st.context_view(now),now,true),
+                    "activity":crate::companion::embodied(&st.context_view(now),&self.observed,now,true),
                     "affect": st.affect,
                     "proactiveBlockedNow": st.proactive_blocked_at(now).map(|b| &b.rule),
                     "boundaries": st.boundaries,
@@ -387,6 +404,7 @@ impl Runtime {
         }
         let policy = self.dialogues.update_policy(|p| p.configure(settings))?;
         self.idle = Self::timer(&policy);
+        self.schedule_question()?;
         Ok(json!(policy))
     }
 
@@ -408,16 +426,23 @@ impl Runtime {
             return Ok(json!({"accepted":id}));
         }
         let now = self.store.local_time(chrono::Utc::now())?;
-        let frontier_blocked = FrontierState::load(&self.store)?.1.proactive_blocked_at(now).is_some();
-        if !policy.sharing || !policy.outreach_available(now) || policy.blocked(now) || frontier_blocked || pending.is_null() || !Companion::load(&self.dialogues,&policy.session,now)?.available(now.timestamp()) {
-            return Ok(json!(null));
+        if pending.is_null() || !policy.sharing || policy.quiet_at(now) || !policy.outreach_available(now) {
+            return Ok(Value::Null);
+        }
+        let state = Companion::load(&self.dialogues, &policy.session, now)?;
+        if !state.available(now.timestamp()) {
+            return Ok(Value::Null);
+        }
+        let (_, st) = FrontierState::load(&self.store)?;
+        if st.proactive_blocked_at(now).is_some() {
+            return Ok(Value::Null);
         }
         let ctx = self.mind.context(&mut self.store, "")?;
-        let state=Companion::load(&self.dialogues,&policy.session,now)?;
         let criteria=crate::outreach::Relevance::load(&self.dialogues,&policy.session,&state,&ctx.visibility,now)?;
+        let stale_report = pending.get("elapsedReport").is_some()
+            && !crate::commitments::pending_report(&self.dialogues, &pending)?.is_some_and(|p| p.visible(&ctx.visibility));
         let stale=if let Some(evidence)=pending["evidence"].as_object(){
             let id=evidence["id"].as_str().unwrap_or_default();
-            let (_,st)=FrontierState::load(&self.store)?;
             match evidence["kind"].as_str(){
                 Some("observation")=>!self.dialogues.choices(&policy.session)?.iter()
                     .any(|row| evidence["excerpt"]==row.to_string()),
@@ -433,7 +458,7 @@ impl Runtime {
                 _=>true,
             }
         }else{false};
-        if stale || !criteria.current(&pending,state.last_chat) || !ctx.visibility.allows(pending["evidence"]["excerpt"].as_str().unwrap_or("")) || !ctx.visibility.allows(pending["reply"].as_str().unwrap_or(""))
+        if stale_report || stale || !criteria.current(&pending,state.last_chat) || !ctx.visibility.allows(pending["evidence"]["excerpt"].as_str().unwrap_or("")) || !ctx.visibility.allows(pending["reply"].as_str().unwrap_or(""))
             || pending["references"]
             .as_array()
             .unwrap()
@@ -442,6 +467,7 @@ impl Runtime {
         {
             self.dialogues
                 .update_policy(|p| p.acknowledge(pending["id"].as_str().unwrap(), &pending))?;
+            self.dialogues.unconfirmed(pending["id"].as_str().unwrap(),"superseded")?;
             return Ok(json!(null));
         }
         Ok(pending)
@@ -489,16 +515,23 @@ impl Runtime {
                 Ok(Command::RestoreSnapshot{name}) => crate::recovery::restore(&self.store,&self.directory,&name),
                 Ok(Command::PersonaHistory {}) => self.store.personas(),
                 Ok(Command::Memory(action)) => self.mind.apply(&mut self.store, action, None),
-                Ok(Command::Inbox { ack }) => self.inbox(ack),
+                Ok(Command::Inbox { ack: None, discard: Some(id) }) => {
+                    let pending = self.dialogues.policy()?.pending(&self.dialogues)?;
+                    self.dialogues.update_policy(|p| p.acknowledge(&id, &pending))
+                        .and_then(|_|self.dialogues.unconfirmed(&id,"unconfirmed"))
+                        .map(|_|json!({"discarded":id}))
+                }
+                Ok(Command::Inbox { ack, discard: None }) => self.inbox(ack),
+                Ok(Command::Inbox { .. }) => Err("invalid_delivery"),
                 Ok(Command::Alarms { ack }) => {
                     if let Some(id) = ack {
                         self.alarms
                             .acknowledge(&id)
                             .map(|accepted| json!({"accepted": accepted, "id": id}))
                     } else {
-                        Ok(json!({
-                            "due": self.alarms.due(alarms::now_unix()),
-                            "pending": self.alarms.list()
+                        self.alarms.read().map(|alarms| json!({
+                            "due": alarms.due(alarms::now_unix()),
+                            "pending": alarms.list()
                         }))
                     }
                 }
@@ -581,7 +614,7 @@ impl Runtime {
                         }
                         if action["op"]=="pulse"{
                             self.dialogues.sample_pose(&session,action["pose"].as_str().unwrap_or("unknown"),now,self.observed["observedAt"].is_number())?;
-                            self.observed=json!({"pose":action["pose"],"move":action["move"],"busy":action["busy"],"awake":action["awake"],"idle":action["idle"],"supportedPoses":action["supportedPoses"]});
+                            self.observed=json!({"holding":action["holding"],"moving":action["moving"],"pose":action["pose"],"move":action["move"],"busy":action["busy"],"awake":action["awake"],"idle":action["idle"],"supportedPoses":action["supportedPoses"]});
                             self.observed["observedAt"]=json!(now);
                             for key in ["idleSeconds","windowSwitchAgeSeconds"] {
                                 if let Some(n)=action[key].as_u64(){self.observed[key]=json!(n);}
@@ -639,7 +672,7 @@ impl Runtime {
                                 if let Ok((_,mut f))=FrontierState::load(&self.store){
                                     f.affect.decay_to(now);
                                     let info=f.context_view(now);
-                                    x["activity"]=crate::companion::activity(&info,now,Companion::load(&self.dialogues,&session,now)?.available(now.timestamp()));
+                                    x["activity"]=crate::companion::embodied(&info,&self.observed,now,Companion::load(&self.dialogues,&session,now)?.available(now.timestamp()));
                                     for k in ["projects","selfModel","affect","seeds"]{
                                         if view.line(&info[k].to_string()){x[k]=info[k].clone()}
                                     }
@@ -778,6 +811,7 @@ impl Runtime {
     pub async fn serve(&mut self, mut rx: mpsc::Receiver<Inbox>) -> Result<(), &'static str> {
         let minute=Duration::from_secs(60);
         let mut heartbeat=tokio::time::interval_at(Instant::now()+minute,minute);
+        self.schedule_question()?;
         let mut backed_up=None;
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -792,15 +826,17 @@ impl Runtime {
             if let Some(job) = self.queue.pop_front() {
                 let id = job.id;
                 let result = self.turn(job, &mut rx).await;
+                let success=result.is_ok();
                 self.output.reply(Some(id), result)?;
                 if let Some(idle) = &mut self.idle {
                     // Foreground conversations cannot indefinitely postpone an existing intention.
                     idle.multiplier=1;
                     idle.next=idle.next.max(Instant::now()+Duration::from_secs(3));
                 }
+                if success{self.schedule_question()?;}
                 continue;
             }
-            let next = self.idle.as_ref().map(|i| i.next);
+            let next = self.idle.as_ref().map(|i|i.question.map_or(i.next,|q|i.next.min(q)));
             tokio::select! {
                 biased;
                 message = rx.recv() => match message {
@@ -842,6 +878,7 @@ mod tests {
             session: "sample".into(),
             delay: Duration::from_secs(60),
             next: Instant::now(),
+            question: None,
             multiplier: 1,
         };
         for expected in [2, 4, 8, 8] {

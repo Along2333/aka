@@ -228,7 +228,7 @@ pub fn defer_specialists(tools: &mut Vec<Value>) {
         if matches!(name, "self_model_update" | "lesson_record"
             | "lesson_revise" | "project_update" | "curiosity_seed"
             | "relationship_candidate" | "game_glossary" | "memory_plan"
-            | "memory_plan_list" | "memory_plan_update") {
+            | "memory_plan_list" | "memory_plan_update" | "workspace_catalog") {
             deferred.push(name.to_owned());
             false
         } else {

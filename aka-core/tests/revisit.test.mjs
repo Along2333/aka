@@ -16,12 +16,19 @@ test('self-chosen questions survive unrelated chat, restart and failure; only re
   const pending=[], observations=[];
   const server=createServer(async (req,res)=>{
     const chunks=[]; for await(const c of req) chunks.push(c);
-    const {messages,tools=[]}=JSON.parse(Buffer.concat(chunks));
+    const raw=Buffer.concat(chunks).toString();
+    const {messages,tools=[],max_tokens}=JSON.parse(raw);
     const system=messages[0].content;
     const context=system.includes('<memory_context>')?JSON.parse(system.split('<memory_context>\n')[1].split('\n</memory_context>')[0]):null;
     const check=pending.shift();
     try {
       assert.ok(check,'unexpected model call');
+      if(context?.backgroundPolicy?.automatic){
+        assert.ok(!system.includes('FRONTEND_ONLY'));
+        const units=[...raw].reduce((n,c)=>n+(c.codePointAt(0)<128?1:c.length===1?3:8),0);
+        assert.ok(Math.ceil(units/2)+max_tokens<=4950);
+        assert.ok(!raw.includes('EARLY_HISTORY'));
+      }else if(context)assert.ok(system.includes('FRONTEND_ONLY'));
       const result=check(context,tools.map(x=>x.function.name),messages);
       if(result===429){res.writeHead(429);res.end('{}');return}
       const message={role:'assistant',content:typeof result==='string'?result:JSON.stringify(result)};
@@ -37,9 +44,10 @@ test('self-chosen questions survive unrelated chat, restart and failure; only re
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.startsWith('AKA_')));
   for(const k in env) delete process.env[k];
   process.env.AKA_AGENT_TOOLS='1';
+  process.env.AKA_CHAT_CUES='FRONTEND_ONLY'.repeat(240);
   let c;
   const open=cb=>openCore(exe,root,{name:'fixture',url:'http://127.0.0.1:'+server.address().port+'/chat/completions'},cb);
-  t.after(async()=>{await c?.close();server.close();delete process.env.AKA_AGENT_TOOLS;Object.assign(process.env,env);rmSync(root,{recursive:true,force:true,maxRetries:3})});
+  t.after(async()=>{await c?.close();server.close();delete process.env.AKA_AGENT_TOOLS;delete process.env.AKA_CHAT_CUES;Object.assign(process.env,env);rmSync(root,{recursive:true,force:true,maxRetries:3})});
   const call=(op,x={})=>c.call({op,...(['inbox','memory'].includes(op)?{}:{session:'desktop'}),...x});
   const db=fn=>{const d=new DatabaseSync(join(root,'dialogue.sqlite3'));try{return fn(d)}finally{d.close()}};
   const saved=()=>db(d=>JSON.parse(d.prepare("SELECT body FROM companion WHERE session='desktop'").get().body).wonder);
@@ -61,6 +69,7 @@ test('self-chosen questions survive unrelated chat, restart and failure; only re
   c=open();
   await call('memory',{action:'persona',text:'fixture'});
   await call('autonomy',{seconds:60,quietFrom:'00:00',quietUntil:'00:00',dailyBudget:3});
+  await chat('EARLY_HISTORY'+'早'.repeat(500),()=> '早呀');
   await chat('你好',()=> '早呀');
   assert.equal(saved(),undefined);
   const question='开关已经打开，第一次自然思考真的成功了吗？';
@@ -102,7 +111,11 @@ test('self-chosen questions survive unrelated chat, restart and failure; only re
   assert.equal(saved(),undefined);
   assert.equal(await call('inbox'),null);
   await chat('还没决定',set(personal),done);
+  await chat('又想起另一件事',set(question),done);
+  assert.equal(saved().question,personal);
   await chat('已经有答案了',set(''),done);
+  assert.equal(saved().question,question);
+  await chat('另一件也想好了',set(''),done);
   assert.equal(saved(),undefined);
   const {saved:entry}=await call('memory',{action:'remember',text:'合成纸样是月白色'});
   await chat('合成纸样',set('再看看那张纸的颜色'),done);

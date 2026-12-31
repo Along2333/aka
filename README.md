@@ -17,7 +17,7 @@ Review and correct memories, then choose which tools to enable. Building a diffe
 2. Run **Aka.exe** and use the gear to explore actions. Offline play needs no account, API key or paid model. macOS and Linux sensing and control backends are in source only for this distribution.
 3. For chat, open **Model & Connection**. Enter a full compatible Chat Completions URL (e.g. `https://api.example.com/v1/chat/completions`), model ID and any required API key. Save and connect. A local loopback endpoint also works. Both chat and background reflection send context to the chosen provider and may incur charges. Review intervals and budgets first. Screen and file permissions are optional.
 
-**[Download v0.6.3](https://github.com/Along2333/aka/releases/tag/v0.6.3)** for the new full-body animations. Open the actions panel to try a meal, a stretch or a tail swish. See the [changelog](CHANGELOG.md) for earlier versions.
+**[Download v0.6.4](https://github.com/Along2333/aka/releases/tag/v0.6.4)** for short chat bubbles, contextual preferences and follow-up questions about completed tasks after a restart. See the [release notes](docs/releases/v0.6.4.md) and [changelog](CHANGELOG.md).
 
 **Upgrades and troubleshooting** Exit from the tray and back up the entire old folder including local-data. Try a clean extraction, quit, then migrate local-data as a unit. Roll back with the matching old program and backup. For a blank window, check WebView2, missing files and write access. If only chat fails, check endpoint path, model ID and quota without sharing credentials.
 
@@ -40,7 +40,9 @@ The v0.6.3 offline renderer shows Dafeiyu waving, stretching, eating, walking, d
 
 ## Advanced Guides & Reference
 
-[Desktop chat](aka-core/src/conversation.rs) uses up to six visible turns for pacing and the last three for mood cues and questions. These signals reset after a half-hour pause. With learning enabled, the model can also reference relevant preferences and recent message lengths. [103 fictional examples](aka-core/src/voice-examples.json) illustrate 大肥鱼’s voice. Nine recurring scenes illustrate the core voice. For messages up to 120 characters, the longest matching phrase can supply one rhythm example. Recent matches and previously used lines are skipped. The model also sees the last expressive cue’s distance, word overlap and short-turn runs. Configured personas and explicit style requests take priority. Repeating an explicit expression renews its 45-second hold. Automatic bubble breaks keep the original timer.
+[Desktop chat](aka-core/src/conversation.rs) uses up to six visible turns for pacing and the last three for mood cues and questions. These signals reset after a half-hour pause. With learning enabled, the model can also reference relevant preferences and recent message lengths. [106 fictional examples](aka-core/src/voice-examples.json) illustrate 大肥鱼’s voice. For messages up to 120 characters, the longest matching phrase can supply one rhythm example. Recent matches and previously used lines are skipped. The model also sees the last expressive cue’s distance, word overlap and short-turn runs. Configured personas and explicit style requests take priority. Repeating an explicit expression renews its 45-second hold. Automatic bubble breaks keep the original timer.
+
+Two or three short lines can appear 450–900 ms apart in desktop chat and the conversation panel. Reopening history shows the full turn immediately. Pausing automatic reflection keeps queued messages eligible for delivery. Turning off proactive sharing cancels them.
 
 During desktop chat, the model can outline two to six steps and show the current step alongside tool activity. With browser access enabled and mounted, consecutive public page reads run in groups of up to three. Duplicate URLs are fetched once per group. A progress update does not schedule future work.
 

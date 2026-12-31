@@ -1,5 +1,11 @@
 # 更新日志
 
+## [v0.6.4](docs/releases/v0.6.4.md) · 2026-12-31
+
+- 对话和气泡按短句分条，闲聊精简提示，主动搭话沿用适用的偏好与纠正。
+- 重启后可追问委托结果，区分个人打算、执行回执与桌面观测。修正消息显示确认、提醒重试和后台失败记录。
+- 改善 Windows 11 的全屏识别、桌面避让和托盘恢复。
+
 ## [v0.6.3](docs/releases/v0.6.3.md) · 2026-12-28
 
 - 内置大肥鱼改用全身动画，触摸区域随帧变化。新增吃饭、伸懒腰、摇尾巴等动作，更新桌宠图标与 README 动图。
@@ -13,6 +19,7 @@
 
 ## Published packages · 已发布便携包（UTC）
 
+- [v0.6.4](https://github.com/Along2333/aka/releases/tag/v0.6.4) · 2026-12-31 · Chat pacing and task receipts · 分条聊天与任务回执
 - [v0.6.3](https://github.com/Along2333/aka/releases/tag/v0.6.3) · 2026-12-28 · Full-body animation · 全身动画
 - [v0.6.2](https://github.com/Along2333/aka/releases/tag/v0.6.2) · 2026-12-26 · Follow-ups and diagnostics · 到期回访与诊断
 - [v0.6.1](https://github.com/Along2333/aka/releases/tag/v0.6.1) · 2026-12-25 · Chat preferences and routines · 聊天偏好与作息

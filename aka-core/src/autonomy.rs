@@ -131,9 +131,12 @@ impl Policy {
         Ok(())
     }
     pub fn blocked(&self, now: LocalTime) -> bool {
+        self.seconds == 0 || self.quiet_at(now)
+    }
+
+    pub fn quiet_at(&self, now: LocalTime) -> bool {
         let time = now.format("%H:%M").to_string();
-        self.seconds == 0
-            || self.quiet
+        self.quiet
             || self.sleeping
             || if self.quiet_from <= self.quiet_until {
                 time >= self.quiet_from && time < self.quiet_until
@@ -157,7 +160,20 @@ impl Policy {
         let limit = self.effective_focus_budget();
         limit == 0 || (self.day == now.date_naive().to_string() && self.used >= limit)
     }
+    #[cfg(test)]
     pub fn charge(&mut self, now: LocalTime) -> bool { self.reserve(now,false) }
+
+    pub fn scheduled(&mut self, now:LocalTime, due:Option<i64>)->bool {
+        // A deliberate wake may precede the idle cadence. Keep quiet hours,
+        // back-pressure and both daily budgets; never spend twice on one date.
+        if due.is_some_and(|d| d<=now.timestamp() && self.last_attempt.is_none_or(|t| t<d)) {
+            if !self.reserve(now,true){return false}
+            self.last_attempt=Some(now.timestamp());
+            self.revisit=0;
+            return true
+        }
+        self.reserve(now,false)
+    }
     pub fn reserve(&mut self, now: LocalTime, delegated:bool) -> bool {
         if self.blocked(now) {
             return false;

@@ -23,13 +23,7 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     if db.table_exists(None, "transcript")? {
         return Ok(());
     }
-    db.execute_batch(
-        "CREATE TABLE transcript(
-        seq INTEGER PRIMARY KEY, session TEXT NOT NULL, key TEXT NOT NULL, role TEXT NOT NULL,
-        ts TEXT, text TEXT NOT NULL, images INTEGER NOT NULL, refs TEXT NOT NULL,
-        UNIQUE(session,key));
-        CREATE INDEX transcript_page ON transcript(session,seq);",
-    )?;
+    crate::storage::schema::init_transcript_table(db)?;
     let mut stmt = db.prepare("SELECT id,turns FROM sessions")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
     for row in rows {
@@ -65,6 +59,26 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
 }
 
 impl Dialogues {
+    pub fn exchange(&self, input: &str, view: &Visibility) -> Reply {
+        let Some(id) = input.strip_prefix("aka:") else { return Ok(Value::Null) };
+        let mut stmt = self.0.prepare_cached("SELECT key, role, ts, text, refs FROM transcript
+            WHERE session='desktop' AND key IN (?1,?2) ORDER BY seq").map_err(|_| "transcript_read")?;
+        let mut rows = stmt.query(params![input,format!("reply:{id}")]).map_err(|_| "transcript_read")?;
+        let mut exchange = json!({});
+        while let Some(row) = rows.next().map_err(|_| "transcript_read")? {
+            let key: String = row.get(0).map_err(|_| "transcript_read")?;
+            let role: String = row.get(1).map_err(|_| "transcript_read")?;
+            let at: Option<String> = row.get(2).map_err(|_| "transcript_read")?;
+            let text: String = row.get(3).map_err(|_| "transcript_read")?;
+            let refs: String = row.get(4).map_err(|_| "transcript_read")?;
+            let refs: Vec<String> = serde_json::from_str(&refs).map_err(|_| "transcript_read")?;
+            if view.hidden_messages.contains(&key) || !view.line(&text)
+                || refs.iter().any(|r| !view.active.contains(r)) { continue; }
+            exchange[role] = json!({"at":at,"excerpt":text.chars().take(140).collect::<String>()});
+        }
+        Ok(exchange)
+    }
+
     // A tool may commit a memory before generation completes.
     pub fn capture_input(
         &self,

@@ -27,3 +27,23 @@ test('timeline separates sampled posture from real work and suppresses unknown s
   const rows=lifeRows({log:[{kind:'delivered',at:4}],lifeToday:{recentSamplesNewestFirst:[{pose:'unknown',samples:3},{pose:'look',samples:3,firstUnix:1,lastUnix:3}]}},{look:'look',delivered:'seen'});
   assert.deepEqual(rows.map(x=>x.label),['seen','look']);
 });
+
+test('alarm acknowledgement retries after restart without replaying the label or crossing profiles',async()=>{
+  const cache=new Map(),shown=[],acks=[];
+  const storage={getItem:k=>cache.get(k),setItem:(k,v)=>cache.set(k,v)};
+  let due={id:'a1',createdAt:'t1',label:'私密事项'},fail=true;
+  const poll=(owner,visible=true)=>presentAlarm(owner,()=>true,async(p,id)=>{
+    if(!id)return {due:[due]};
+    acks.push(p);
+    if(fail)throw Error('write failed');
+  },async text=>{if(visible)shown.push(text);return visible},storage);
+  await poll('one',false);
+  assert.deepEqual(acks,[]);
+  await assert.rejects(poll('one'),/write failed/);
+  fail=false;
+  await poll('one');await poll('two');
+  due={...due,createdAt:'t2'};await poll('one');
+  assert.deepEqual(acks,['one','one','two','one']);
+  assert.equal(shown.length,3);
+  assert.ok(!JSON.stringify([...cache.values()]).includes(due.label));
+});

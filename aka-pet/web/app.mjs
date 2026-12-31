@@ -6,9 +6,11 @@ import { Motion, reactions } from './motion.mjs';
 import { desktopRenderer } from './renderer.mjs';
 import { resolveLocale, strings } from './strings.mjs';
 import { startDomI18n, translateText } from './i18n.mjs';
-import { createInbox, calmDesktop } from './inbox.mjs';
-import { speechBeats, beatHoldMs, replyParts } from './speech.mjs';
-import { loadUserStickers, getStickers, stickerButton, renderStickerFragment, tokenizeTypingUnits } from './stickers.mjs';
+import { createInbox, calmDesktop, speechReceipt, afterPaint } from './inbox.mjs';
+import { DEFAULT_MAX_CHARS, speechSequence, beatHoldMs, replyParts } from './speech.mjs';
+import { loadUserStickers, getStickers, stickerButton, renderStickerFragment } from './stickers.mjs';
+
+import { typeBeat } from './app/typing.mjs';
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -356,8 +358,8 @@ let fadeDelay = 1000;
 let hoverTimer = null;
 let leaveTimer = null;
 let bubbleTimer = null;
-let typeTimer = null;
-let speechState = null;
+let stopTyping = null;
+let speechState = null, displaySerial = 0;
 let activeAsk = null;
 let alarmTimer = null;
 let alarmChecking = false;
@@ -370,6 +372,25 @@ function yieldToScreen(value){
   yieldScreen=value;
   document.documentElement.classList.toggle('yield-fullscreen',value);
   if(value) {hit=false; pauseReader();} else resumeReader();
+}
+function glideToSpot(s, destX, destY) {
+  const clampedX = Math.max(s.minX, Math.min(s.maxX, destX));
+  if (Math.abs(clampedX - s.winX) < 14) {
+    moveWindowAsync(clampedX, destY);
+    return;
+  }
+  const facing = clampedX > s.winX ? 1 : -1;
+  stopWalk(false);
+  walker = {
+    started: Math.floor(Date.now() / 1000),
+    x: s.winX,
+    railY: destY,
+    targetX: clampedX,
+    speed: 220,
+    gait: 'run',
+    facing,
+  };
+  actor.setLocomotion?.('run', facing);
 }
 async function checkArea(manual=false) {
   if(composing || voiceActive || activeAsk){yieldToScreen(false);return;}
@@ -384,7 +405,7 @@ async function checkArea(manual=false) {
     if(shiftBack && !manual){
       if(now<shiftBack.until || bubbleHover) return;
       const old=shiftBack;shiftBack=null;
-      if(Math.abs(s.winX-old.dest)<4 && old.x>=s.minX && old.x<=s.maxX && old.y>=s.workY && old.y<=s.railY) moveWindowAsync(old.x,old.y);
+      if(Math.abs(s.winX-old.dest)<4 && old.x>=s.minX && old.x<=s.maxX && old.y>=s.workY && old.y<=s.railY) glideToSpot(s, old.x, old.y);
       lastShift=now;
       return;
     }
@@ -394,7 +415,7 @@ async function checkArea(manual=false) {
     if(!manual && (now-lastShift<15000 || ++obstructed<3))return;
     if(manual)shiftBack={x:s.winX,y:s.winY,dest:spot.x,until:now+30000};
     lastShift=now;obstructed=0;
-    moveWindowAsync(spot.x,spot.y);
+    glideToSpot(s, spot.x, spot.y);
   } catch {} finally { checkingArea=false; }
 }
 async function fitReply(){
@@ -774,7 +795,7 @@ async function syncAffectEmbodiment() {
     if(epoch!==affectEpoch)return;
     if (res?.affect && typeof res.affect === 'object') {
       affectState = { ...affectState, ...res.affect };
-      personalActivity = res.activity?.pose ? {...res.activity,since:performance.now()} : null;
+      personalActivity = res.activity?.suggestionOnly && res.activity.pose ? {...res.activity,since:performance.now()} : null;
     }
   } catch {}
 }
@@ -836,16 +857,17 @@ async function checkTasks() {
     taskHold = r.hold || null;
     if (taskBusy()) return;
     if (r.notice && messageFree() && motion.awake) {
-      bubble(r.notice);
-      if(!$('#bubble').hidden)taskAck.noticeAck=r.noticeId;
+      const shown=await showNotice(r.notice);
+      if(epoch!==taskEpoch)return;
+      if(shown)taskAck.noticeAck=r.noticeId;
     }
     const a = r.action;
     if (!a) return;
     taskAck = {...taskAck,ack:a.token,failed:true};
     if (a.kind === 'tell') {
       if (!$('#bubble').hidden || yieldScreen || !motion.awake) return;
-      bubble(a.value);
-      taskAck.failed = $('#bubble').hidden;
+      const shown=await showNotice(a.value);
+      if(epoch===taskEpoch)taskAck.failed=!shown;
     } else if (a.kind === 'pose') {
       if (!allowed('task',a.value)) return;
       stopWalk();
@@ -906,26 +928,16 @@ async function roomForMessage(){
 const inbox = createInbox({
   storage:{getItem:key=>localStorage.getItem(key),setItem:(key,value)=>localStorage.setItem(key,value)},
   recheck:roomForMessage,
-  request: (profile, ack) => invoke('reflection_inbox', { profile, ack }),
+  request: (profile, ack, discard) => invoke('reflection_inbox', { profile, ack, discard }),
   available: () => !yieldScreen && configured && motion.awake && !motion.busy && !composing &&
     !press && !ragdoll && !voiceActive && !activeAsk && !chatRunning && !walker && $('#bubble').hidden && !document.hidden,
   show(reply) {
-    speak(reply);
+    return new Promise(resolve => speak(reply, false, resolve));
   },
 });
 
-function listenForReflections(seconds) {
-  clearInterval(inboxTimer);
-  inbox.select(seconds > 0 ? profile : '');
-  if (!profile || !seconds) return;
-  const poll = async () => {
-    try {
-      if(!await roomForMessage())return;
-      await inbox.poll();
-    } catch(err){console.warn('Inbox unavailable',err);}
-  };
-  inboxTimer = setInterval(poll, 4000);
-  poll();
+function pollInbox() {
+  inbox.poll().catch(err => console.warn('Inbox unavailable', err));
 }
 
 function applySettings(payload) {
@@ -951,7 +963,8 @@ function applySettings(payload) {
     if(changed && profile)syncAffectEmbodiment();
     if (poses.has(payload.activity)) pinned = payload.activity;
     if (changed && typeof payload.sleeping === 'boolean') sleep(payload.sleeping, false);
-    listenForReflections(payload.autonomySeconds);
+    inbox.select(profile);
+    if (changed) pollInbox();
   }
   const s = payload.settings;
   if (!s) return;
@@ -1056,7 +1069,6 @@ function action(kind) {
   if (allowed('ambient', kind)) motion.play(kind);
 }
 
-const TYPE_PAUSE = /[,.!?;:…，。！？；：、]/;
 
 function clearAsk(sendDismiss = false) {
   const prev = activeAsk;
@@ -1104,6 +1116,7 @@ function showPetAsk({ id, question, options }) {
   $('#bubble').hidden = false;
 }
 
+let alarmWarningProfile = null;
 function startAlarmPolling() {
   clearInterval(alarmTimer);
   alarmTimer = setInterval(async () => {
@@ -1112,8 +1125,16 @@ function startAlarmPolling() {
     try {
       await presentAlarm(profile, p=>p===profile && messageFree(),
         (profile,ack)=>invoke('poll_alarms',{profile,ack}),
-        label=>{bubble('提醒时间到啦：'+label);return !$('#bubble').hidden;});
-    } catch {} finally {
+        label=>showNotice('提醒时间到啦：'+label),
+        localStorage);
+      if (messageFree()) alarmWarningProfile = null;
+    } catch (error) {
+      if (messageFree() && alarmWarningProfile !== profile &&
+          ['invalid_alarm_file','alarm_read_failed','alarm_save_failed'].includes(String(error))) {
+        alarmWarningProfile = profile;
+        bubble(ui.alarmUnavailable);
+      }
+    } finally {
       alarmChecking = false;
     }
   }, 2500);
@@ -1141,18 +1162,21 @@ function setThinkingCloud(active, label = '') {
 }
 
 function clearSpeech() {
+  displaySerial++;
   reading.set(0);
   clearTimeout(bubbleTimer);
-  clearTimeout(typeTimer);
+  stopTyping?.();
   bubbleTimer = null;
-  typeTimer = null;
+  stopTyping = null;
+  $('#bubble').removeAttribute('title');
+  speechState?.receipt?.stop();
   speechState = null;
   $('#bubble').classList.remove('has-more');
 }
 
 function pauseReader(){reading.pause();clearTimeout(bubbleTimer);bubbleTimer=null;}
-function scheduleBubbleHide(ms) {
-  reading.set(ms*readingSpeed/100);
+function scheduleBubbleHide(ms, speed = readingSpeed) {
+  reading.set(ms*speed/100);
   resumeReader();
 }
 function resumeReader(){
@@ -1180,19 +1204,30 @@ function renderReply(text, literal = false) {
     el.textContent = '';
     return;
   }
-  el.replaceChildren(literal ? text : renderStickerFragment(text));
+  try {
+    el.replaceChildren(literal ? text : renderStickerFragment(text));
+  } catch (error) {
+    if (!speechState?.receipt) throw error;
+    clearSpeech();
+    $('#bubble').hidden = true;
+    return;
+  }
 }
 
 function finishCurrentBeat() {
   if (!speechState) return;
-  clearTimeout(typeTimer);
-  typeTimer = null;
+  stopTyping?.();
+  stopTyping = null;
   const beat = speechState.beats[speechState.index];
-  speechState.shown = beat.text.length;
   speechState.done = true;
   renderReply(beat.text, beat.literal);
-  const isLast = speechState.index >= speechState.beats.length - 1;
-  scheduleBubbleHide(beatHoldMs(beat.text, isLast));
+  if (!speechState) return;
+  const state = speechState, index = state.index;
+  state.receipt?.complete(index, () => speechState === state && state.index === index && replyVisible());
+  const isLast = index >= state.beats.length - 1;
+  if (beat.intervalMs) {
+    scheduleBubbleHide(Math.max(200, beat.intervalMs - (performance.now() - state.started)), 100);
+  } else scheduleBubbleHide(beatHoldMs(beat.text, isLast));
 }
 
 function playSpeechBeat(index) {
@@ -1202,14 +1237,14 @@ function playSpeechBeat(index) {
     return;
   }
   clearTimeout(bubbleTimer);
-  clearTimeout(typeTimer);
+  stopTyping?.();
   bubbleTimer = null;
-  typeTimer = null;
+  stopTyping = null;
 
   reading.set(0);
   const beat = speechState.beats[index];
   speechState.index = index;
-  speechState.shown = 0;
+  speechState.started = performance.now();
   speechState.done = false;
 
   const total = speechState.beats.length;
@@ -1229,44 +1264,42 @@ function playSpeechBeat(index) {
   $('#bubble').hidden = !beat.text;
 
   if (!beat.text) {
-    typeTimer = setTimeout(() => playSpeechBeat(index + 1), 450);
+    const timer = setTimeout(() => playSpeechBeat(index + 1), 450);
+    stopTyping = () => clearTimeout(timer);
     return;
   }
-  if (motion.reduced) {
+  if (motion.reduced || (beat.literal && (beat.text.includes('\n') || beat.text.length > DEFAULT_MAX_CHARS))) {
     finishCurrentBeat();
     return;
   }
 
-  const units = tokenizeTypingUnits(beat.text);
-  let pos = 0;
-  let rendered = '';
-  const step = () => {
-    if (!speechState || speechState.index !== index) return;
-    const unit = units[pos++];
-    rendered += unit.token;
-    speechState.shown = rendered.length;
-    renderReply(rendered, beat.literal);
-    if (pos >= units.length) {
-      finishCurrentBeat();
-      return;
-    }
-    const delay = unit.isSticker ? 70 : (TYPE_PAUSE.test(unit.token) ? 165 : 46);
-    typeTimer = setTimeout(step, delay*100/typingSpeed);
-  };
-  typeTimer = setTimeout(step, 30);
+  stopTyping = typeBeat(beat, typingSpeed, renderReply, finishCurrentBeat);
 }
 
-function speak(rawText, literal = false) {
+function speak(rawText, literal = false, delivery = null) {
   setThinkingCloud(false);
   clearSpeech();
   clearAsk(false);
-  const beats = speechBeats(rawText, {literal, trackCues:true, initialMood:restingMood(affectState, recentMood, performance.now()-moodAt)});
-  if (!beats.length) {
+  const beats = speechSequence(rawText, {literal, readingSpeed, trackCues:true, initialMood:restingMood(affectState, recentMood, performance.now()-moodAt)});
+  if (!beats.length || (delivery && !beats.some(beat => beat.text.trim()))) {
+    delivery?.(false);
     $('#bubble').hidden = true;
     return;
   }
-  speechState = { beats, index: 0, shown: 0, done: false };
+  speechState = { beats, index: 0, started: 0, done: false,
+    receipt: delivery ? speechReceipt(beats,delivery) : null };
   playSpeechBeat(0);
+}
+
+function replyVisible() {
+  return !$('#bubble').hidden && !document.hidden && !yieldScreen &&
+    Boolean($('#reply').textContent.trim() || $('#reply').querySelector('img'));
+}
+
+function showNotice(text) {
+  bubble(text);
+  const serial = displaySerial;
+  return afterPaint(()=>serial === displaySerial && replyVisible());
 }
 
 function bubble(rawText, { sticky = false } = {}) {
@@ -1427,11 +1460,16 @@ composer.onsubmit = async e => {
   startThinking();
   setThinkingCloud(true);
   try {
-    const result = await invoke('chat', { text, images: imagesToSend.length ? imagesToSend : null });
+    const response = await invoke('chat', { text, images: imagesToSend.length ? imagesToSend : null, withReceipts: true });
+    const result = response?.reply ?? response;
     if (serial !== chatSerial) return;
     if (motion.awake) actor.setActivity?.(basePose());
     const parts = replyParts(result, text);
     speak(parts.literal ? parts.text : result, parts.literal);
+    if (Array.isArray(response?.taskReceipts)) {
+      const ids = response.taskReceipts.map(r => r.id.slice(0, 8));
+      $('#bubble').title = ids.length ? ui.taskReceipts + ' · ' + ids.join(', ') : ui.noTaskReceipts;
+    }
     syncAffectEmbodiment();
   } catch (err) {
     if (serial !== chatSerial || String(err) === 'interrupted') return;
@@ -1568,7 +1606,9 @@ async function pointer() {
 
 window.addEventListener('pagehide', () => {
   clearInterval(alarmTimer);
-  listenForReflections(0);
+  inbox.select('');
+  clearInterval(inboxTimer);
+  clearSpeech();
   actor.destroy();
 }, { once: true });
 actor.draw(motion.pose);
@@ -1603,7 +1643,7 @@ try {
   tickDaily();
   await listen('recovery-status', e => checkRecovery(e.payload));
   await listen('settings-changed', e => { applySettings(e.payload); checkBedtime(); });
-  await listen('autonomy-changed', e => listenForReflections(e.payload));
+  inboxTimer = setInterval(pollInbox, 4000);
   await listen('settings-visibility', e => {
     $('#settings').setAttribute('aria-pressed', String(Boolean(e.payload)));
   });

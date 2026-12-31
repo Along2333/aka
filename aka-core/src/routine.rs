@@ -7,17 +7,6 @@ use chrono::NaiveDate;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
-pub fn init(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS routine(
-        session TEXT NOT NULL, kind TEXT NOT NULL, started INTEGER NOT NULL,
-        ended INTEGER CHECK(ended >= started OR (ended IS NULL AND kind='rest')));
-        CREATE INDEX IF NOT EXISTS routine_by_time ON routine(session,started);
-        CREATE INDEX IF NOT EXISTS routine_by_kind ON routine(session,kind,ended);
-        CREATE UNIQUE INDEX IF NOT EXISTS routine_open ON routine(session) WHERE ended IS NULL;",
-    )
-}
-
 pub fn rest(db: &Connection, session: &str, sleeping: bool, at: i64) -> rusqlite::Result<()> {
     if sleeping {
         db.execute(
@@ -44,6 +33,7 @@ pub fn tool_kind(name: &str) -> Option<&'static str> {
         "pet_ask" => "asking",
         n if n.starts_with("browser_") || n == "web_fetch" => "browser",
         n if n.starts_with("cua_") => "desktop",
+        n if n.starts_with("phone_") => "phone",
         _ => return None,
     })
 }
@@ -78,6 +68,21 @@ impl Dialogues {
         let more = rows.len() > limit;
         rows.truncate(limit);
         Ok(json!({"intervals":rows,"more":more}))
+    }
+
+    // Raw intervals preserve gaps and outliers. Only the model interprets a pattern.
+    pub fn rest_history(&self, session: &str, at: i64) -> Reply {
+        let mut stmt = self.0.prepare(
+            "SELECT kind,datetime(started,'unixepoch','localtime'),datetime(ended,'unixepoch','localtime')
+             FROM routine WHERE session=?1 AND kind IN ('rest','unobserved')
+             AND started BETWEEN ?2 AND ?3 ORDER BY started DESC,rowid DESC LIMIT 14"
+        ).map_err(|_| "routine_read_error")?;
+        let rows = stmt.query_map(params![session,at-28*86400,at], |r| {
+            Ok(json!({"kind":r.get::<_,String>(0)?, "start":r.get::<_,String>(1)?,
+                "end":r.get::<_,Option<String>>(2)?}))
+        }).and_then(|rows|rows.collect::<rusqlite::Result<Vec<_>>>())
+          .map_err(|_| "routine_read_error")?;
+        Ok(json!(rows))
     }
 
     pub fn rhythm(&self, session: &str, at: i64, user_input: bool) -> Reply {

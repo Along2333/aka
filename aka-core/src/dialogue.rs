@@ -18,6 +18,8 @@ pub enum Source {
 #[derive(Serialize, Deserialize)]
 pub struct Turn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replied_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_id: Option<String>,
     // None is legacy or outside desktop chat. An empty list means no task was committed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,29 +87,15 @@ impl Dialogues {
                 r.get::<_, i64>(0)
             }))? == 0
         {
-            db(tx.execute_batch("CREATE TABLE sessions(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, turns TEXT NOT NULL) WITHOUT ROWID;"))?;
+            db(crate::storage::schema::init_dialogue_core(&tx))?;
             db(tx.pragma_update(None, "application_id", APP_ID))?;
             db(tx.pragma_update(None, "user_version", 1))?;
         } else if (app, version) != (APP_ID, 1) {
             return Err("unsupported_dialogue_database");
         }
-        db(tx.execute_batch("CREATE TABLE IF NOT EXISTS open_topics(
-            session TEXT PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL
-        ) WITHOUT ROWID;"))?;
         db(crate::transcript::init(&tx))?;
         db(tx.commit())?;
-        db(crate::routine::init(&conn))?;
-        db(crate::life::init_spans(&conn))?;
-        db(crate::daily::init(&conn))?;
-        db(crate::commitments::init(&conn))?;
-        db(conn.execute_batch("CREATE TABLE IF NOT EXISTS companion(session TEXT PRIMARY KEY,body TEXT NOT NULL)"))?;
-
-        db(conn.execute_batch("CREATE TABLE IF NOT EXISTS unfinished(
-            session TEXT NOT NULL, key TEXT NOT NULL, owner INTEGER NOT NULL, step TEXT,
-            PRIMARY KEY(session,key));
-            CREATE TABLE IF NOT EXISTS paused_turns(
-            session TEXT NOT NULL, body TEXT NOT NULL);
-            CREATE INDEX IF NOT EXISTS paused_session ON paused_turns(session);"))?;
+        db(crate::storage::schema::init_dialogue_runtime(&conn))?;
         Ok(Self(conn))
     }
 
@@ -128,22 +116,31 @@ impl Dialogues {
     }
 
     pub fn policy(&self) -> Result<crate::autonomy::Policy, &'static str> {
-        if !db(self.0.table_exists(None, "autonomy"))? {
-            return Ok(Default::default());
-        }
-        let text: String = db(self
+        let text: Option<String> = db(self
             .0
-            .query_row("SELECT body FROM autonomy WHERE id=1", [], |r| r.get(0)))?;
-        serde_json::from_str(&text).map_err(|_| "invalid_autonomy")
+            .query_row("SELECT body FROM autonomy WHERE id=1", [], |r| r.get(0))
+            .optional())?;
+        match text {
+            None => Ok(Default::default()),
+            Some(s) => serde_json::from_str(&s).map_err(|_| "invalid_autonomy"),
+        }
     }
     pub fn update_policy(
         &mut self,
         change: impl FnOnce(&mut crate::autonomy::Policy) -> Result<(), &'static str>,
     ) -> Result<crate::autonomy::Policy, &'static str> {
+        self.update_policy_from("policy", chrono::Utc::now().timestamp(), change)
+    }
+
+    pub(crate) fn update_policy_from(
+        &mut self,
+        origin: &'static str,
+        now: i64,
+        change: impl FnOnce(&mut crate::autonomy::Policy) -> Result<(), &'static str>,
+    ) -> Result<crate::autonomy::Policy, &'static str> {
         let tx = db(self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate))?;
-        db(tx.execute_batch("CREATE TABLE IF NOT EXISTS autonomy(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL)"))?;
         let prev: Option<String> = db(tx
             .query_row("SELECT body FROM autonomy WHERE id=1", [], |r| r.get(0))
             .optional())?;
@@ -151,13 +148,14 @@ impl Dialogues {
             None => Default::default(),
             Some(s) => serde_json::from_str(&s).map_err(|_| "invalid_autonomy")?,
         };
+        let before = policy.clone();
         let was_sleeping = policy.sleeping;
         let previous = policy.session.clone();
         change(&mut policy)?;
-        if (!policy.sharing || policy.seconds == 0 || policy.session != previous) && db(tx.table_exists(None, "life_share"))? {
+        if (!policy.sharing || policy.session != previous) && db(tx.table_exists(None, "life_share"))? {
             db(tx.execute("DELETE FROM life_share WHERE session=?1 AND json_extract(body,'$.pending')=1", [&previous]))?;
         }
-        let now = chrono::Utc::now().timestamp();
+        crate::bedtime::record_transition(&tx, &before, &policy, now, origin)?;
         if was_sleeping && (!policy.sleeping || previous != policy.session) {
             db(crate::routine::rest(&tx, &previous, false, now))?;
         }
@@ -235,6 +233,7 @@ pub fn save(
     }
     let unfinished = if attached { "recent.unfinished" } else { "unfinished" };
     if history.turns.is_empty() {
+        db(conn.execute(if attached{"DELETE FROM recent.life_episode WHERE session=?1"}else{"DELETE FROM life_episode WHERE session=?1"},[session]))?;
         db(conn.execute(if attached{"DELETE FROM recent.life_choices WHERE session=?1"}else{"DELETE FROM life_choices WHERE session=?1"},[session]))?;
         if session=="desktop"{
             db(conn.execute(if attached{"DELETE FROM recent.life_span WHERE session=?1"}else{"DELETE FROM life_span WHERE session=?1"},[session]))?;
@@ -242,7 +241,7 @@ pub fn save(
         }
         db(conn.execute(&format!("DELETE FROM {unfinished} WHERE session=?1"),[session]))?;
         let coach=if attached {"recent.companion"}else{"companion"};
-        db(conn.execute(&format!("UPDATE {coach} SET body=json_set(body,'$.rows',json('[]')) WHERE session=?1"),[session]))?;
+        db(conn.execute(&format!("UPDATE {coach} SET body=json_remove(json_set(body,'$.rows',json('[]')),'$.wonder','$.later') WHERE session=?1"),[session]))?;
         let prefs=if attached {"recent.daily_preferences"}else{"daily_preferences"};
         db(conn.execute(&format!("UPDATE {prefs} SET body=json_set(body,'$.relations',json(coalesce((SELECT json_group_array(json(value)) FROM json_each(body,'$.relations') WHERE json_array_length(value,'$.proof')=0),'[]'))) WHERE session=?1"),[session]))?;
     } else {
@@ -276,7 +275,7 @@ mod tests {
     fn sessions_drop_oldest_whole_turns_under_both_limits() {
         let mut history = History::default();
         for i in 0..MAX_TURNS + 1 {
-            history.append(Turn {
+            history.append(Turn { replied_at: None,
                 delivery_id: None, task_ids: None,
                 memory_id: None,
                 references: vec![],
@@ -288,7 +287,7 @@ mod tests {
         assert_eq!(history.turns.len(), MAX_TURNS);
         assert_eq!(history.turns[0].text, "1");
         for _ in 0..5 {
-            history.append(Turn {
+            history.append(Turn { replied_at: None,
                 delivery_id: None, task_ids: None,
                 memory_id: None,
                 references: vec![],
