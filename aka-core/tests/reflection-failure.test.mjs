@@ -1,9 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { openCore } from '../hosts/electron.cjs';
 
@@ -26,7 +25,9 @@ const cases = {
 };
 
 test('scheduled reflection records only bounded failure metadata', {timeout:90000}, async t => {
-  const root = mkdtempSync(join(tmpdir(),'aka-failure-'));
+  const scratch = resolve(import.meta.dirname,'../../scratch');
+  mkdirSync(scratch,{recursive:true});
+  const root = mkdtempSync(join(scratch,'aka-failure-'));
   const calls = new Map();
   const server = createServer(async (req,res) => {
     const chunks=[];

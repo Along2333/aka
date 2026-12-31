@@ -94,8 +94,8 @@ impl Dialogues {
             return Err("unsupported_dialogue_database");
         }
         db(crate::transcript::init(&tx))?;
+        db(crate::storage::schema::init_dialogue_runtime(&tx))?;
         db(tx.commit())?;
-        db(crate::storage::schema::init_dialogue_runtime(&conn))?;
         Ok(Self(conn))
     }
 
@@ -270,6 +270,46 @@ pub fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_dialogue_schema_commits_once_and_reopens_without_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dialogue.sqlite3");
+        for _ in 0..2 {
+            let d = Dialogues::open(&path).unwrap();
+            assert!(d.0.table_exists(None, "presence").unwrap());
+            drop(d);
+            // SQLite's rollback-journal file change counter is big-endian at offset 24.
+            let header = std::fs::read(&path).unwrap();
+            assert_eq!(u32::from_be_bytes(header[24..28].try_into().unwrap()), 1);
+        }
+    }
+
+    #[test]
+    fn failed_runtime_index_creation_rolls_back_the_entire_schema_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dialogue.sqlite3");
+        let d = Dialogues::open(&path).unwrap();
+        d.0.execute_batch(
+            "INSERT INTO sessions VALUES ('desktop', 7, '[]');
+             DROP TABLE open_topics;
+             DROP INDEX span_session;
+             ALTER TABLE life_span RENAME COLUMN session TO legacy_session;",
+        ).unwrap();
+        drop(d);
+
+        assert!(matches!(Dialogues::open(&path), Err("dialogue_storage_error")));
+        let db = Connection::open(&path).unwrap();
+        assert!(!db.table_exists(None, "open_topics").unwrap());
+        db.execute_batch("ALTER TABLE life_span RENAME COLUMN legacy_session TO session;").unwrap();
+        drop(db);
+        let reopened = Dialogues::open(&path).unwrap();
+        assert!(reopened.0.table_exists(None, "open_topics").unwrap());
+        let revision: i64 = reopened.0.query_row(
+            "SELECT revision FROM sessions WHERE id='desktop'", [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(revision, 7);
+    }
 
     #[test]
     fn sessions_drop_oldest_whole_turns_under_both_limits() {
