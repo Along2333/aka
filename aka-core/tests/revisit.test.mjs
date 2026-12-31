@@ -1,9 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,rmSync} from 'node:fs';
 import {join,resolve} from 'node:path';
-import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {openCore} from '../hosts/electron.cjs';
 
@@ -12,7 +11,9 @@ const exe=process.env.AKA_TEST_CORE_EXE || resolve(process.env.CARGO_TARGET_DIR 
 
 test('self-chosen questions survive unrelated chat, restart and failure; only real evidence can be shared',
   {timeout:100000},async t=>{
-  const root=mkdtempSync(join(tmpdir(),'aka-revisit-'));
+  const scratch=resolve(import.meta.dirname,'../../scratch');
+  mkdirSync(scratch,{recursive:true});
+  const root=mkdtempSync(join(scratch,'aka-revisit-'));
   const pending=[], observations=[];
   const server=createServer(async (req,res)=>{
     const chunks=[]; for await(const c of req) chunks.push(c);
@@ -48,7 +49,15 @@ test('self-chosen questions survive unrelated chat, restart and failure; only re
   let c;
   const open=cb=>openCore(exe,root,{name:'fixture',url:'http://127.0.0.1:'+server.address().port+'/chat/completions'},cb);
   t.after(async()=>{await c?.close();server.close();delete process.env.AKA_AGENT_TOOLS;delete process.env.AKA_CHAT_CUES;Object.assign(process.env,env);rmSync(root,{recursive:true,force:true,maxRetries:3})});
-  const call=(op,x={})=>c.call({op,...(['inbox','memory'].includes(op)?{}:{session:'desktop'}),...x});
+  let sequence=0;
+  const call=async(op,x={})=>{
+    const request=++sequence;
+    try {
+      return await c.call({op,...(['inbox','memory'].includes(op)?{}:{session:'desktop'}),...x});
+    } catch(error) {
+      throw new Error(`revisit request ${request} (${op}): ${error.message}`,{cause:error});
+    }
+  };
   const db=fn=>{const d=new DatabaseSync(join(root,'dialogue.sqlite3'));try{return fn(d)}finally{d.close()}};
   const saved=()=>db(d=>JSON.parse(d.prepare("SELECT body FROM companion WHERE session='desktop'").get().body).wonder);
   const verify=()=>{if(observations.length)throw observations[0];assert.equal(pending.length,0)};
